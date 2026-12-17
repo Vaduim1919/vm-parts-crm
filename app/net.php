@@ -168,7 +168,7 @@ final class Prom {
         return ['new' => $new, 'errors' => $errs];
     }
     private static function import(array $c, array $o): bool {
-        $ex = Db::one('SELECT o.id,o.alert,s.code FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.ext_cab=? AND o.ext_id=?', [$c['id'], (string)$o['id']]);
+        $ex = Db::one('SELECT o.id,o.alert,s.code FROM orders o JOIN statuses s ON s.id=o.status_id WHERE (o.ext_cab=? AND o.ext_id=?) OR o.prom_ref=? LIMIT 1', [$c['id'], (string)$o['id'], $ref = $c['id'] . ':' . $o['id']]);
         $st = $o['status'] ?? '';
         if ($ex) {
             if ($st === 'canceled' && $ex['alert'] === '' && in_array($ex['code'], ['new', 'buy', 'wait', 'pack'], true)) { Db::update('orders', (int)$ex['id'], ['alert' => 'Скасовано на Prom']); Orders::log((int)$ex['id'], 'Клієнт скасував замовлення на Prom'); }
@@ -176,12 +176,30 @@ final class Prom {
         }
         if (!in_array($st, ['pending', 'received', 'paid'], true)) return false;
         $d = self::map($c, $o);
+        if ($t = self::twin(phoneN($d['client']['phone']), array_sum(array_map(fn($i) => n($i['qty']) * n($i['price']), $d['items'])), $d['created_at'] ?? now())) { Db::update('orders', (int)$t['id'], ['prom_ref' => $ref]); Orders::log((int)$t['id'], 'Це замовлення є і на Prom, дубль не створено'); return false; }
         $id = Orders::save($d)['id'];
         Db::update('orders', $id, ['manager_id' => null]);
         if (!empty($o['cpa_commission']['amount'])) { Db::update('orders', $id, ['fee' => self::sum($o['cpa_commission']['amount'])]); Orders::recalc($id); }
         if (Set::get('prom_ack') === '1' && $st === 'pending') try { self::api($c, 'orders/set_status', ['status' => 'received', 'ids' => [(int)$o['id']]]); } catch (UserError $e) { Orders::log($id, $e->getMessage()); }
         if (Set::get('tg_orders', '1') === '1') TG::send("🛒 Нове замовлення №" . Orders::row($id)['num'] . " ({$c['name']})\n" . $d['client']['name'] . ', ' . phoneF($d['client']['phone']) . "\n" . implode("\n", array_map(fn($i) => "• {$i['name']} × {$i['qty']}", $d['items'])) . "\n" . money(Orders::row($id)['total']));
         return true;
+    }
+    /** Те саме замовлення, уже внесене в RO App: телефон, сума з точністю до гривні (RO App округлює) і до 5 днів різниці. */
+    private static function twin(string $ph, float $sum, string $at): ?array {
+        return $ph === '' ? null : Db::one("SELECT o.id,o.num FROM orders o JOIN contacts c ON c.id=o.client_id WHERE o.legacy=1 AND o.prom_ref IS NULL AND c.phone_n=? AND LEAST(ABS(o.total-?),ABS(o.total+o.discount-?))<1.01 AND o.created_at BETWEEN ? - INTERVAL 5 DAY AND ? + INTERVAL 5 DAY ORDER BY ABS(TIMESTAMPDIFF(SECOND,o.created_at,?)) LIMIT 1", [$ph, round($sum, 2), round($sum, 2), $at, $at, $at]);
+    }
+    /** Дублі, що з'явилися раніше: нове неоплачене замовлення з Prom і таке саме з RO App. Кожному замовленню RO App відповідає лише одне. */
+    static function dups(): array {
+        $o = $used = [];
+        foreach (Db::all("SELECT o.id,o.num,o.total,o.created_at,o.ext_cab,o.ext_id,c.name,c.phone_n FROM orders o JOIN statuses s ON s.id=o.status_id JOIN contacts c ON c.id=o.client_id WHERE o.legacy=0 AND COALESCE(o.ext_id,'')<>'' AND COALESCE(o.ext_cab,'') NOT IN('','ro') AND s.code='new' AND o.paid=0 AND o.ttn='' ORDER BY o.created_at") as $p)
+            foreach (Db::all("SELECT o.id,o.num FROM orders o JOIN contacts c ON c.id=o.client_id WHERE o.legacy=1 AND o.prom_ref IS NULL AND c.phone_n=? AND c.phone_n<>'' AND LEAST(ABS(o.total-?),ABS(o.total+o.discount-?))<1.01 AND o.created_at BETWEEN ? - INTERVAL 5 DAY AND ? + INTERVAL 5 DAY ORDER BY ABS(TIMESTAMPDIFF(SECOND,o.created_at,?))", [$p['phone_n'], $p['total'], $p['total'], $p['created_at'], $p['created_at'], $p['created_at']]) as $t)
+                if (!isset($used[$t['id']])) { $used[$t['id']] = 1; $o[] = $p + ['twin' => (int)$t['id'], 'twin_num' => (int)$t['num']]; break; }
+        return $o;
+    }
+    static function merge(): array {
+        Auth::need('delete'); $n = 0;
+        foreach (self::dups() as $p) { Orders::delete((int)$p['id']); Db::update('orders', $p['twin'], ['prom_ref' => $p['ext_cab'] . ':' . $p['ext_id']]); Orders::log($p['twin'], "Об’єднано з дублем №{$p['num']} із Prom"); $n++; }
+        return ['n' => $n];
     }
     static function map(array $c, array $o): array {
         $items = [];
@@ -202,8 +220,9 @@ final class Prom {
     static function sendTtn(int $id): void {
         if (Set::get('prom_ttn') !== '1') return;
         $o = Orders::row($id);
-        foreach (self::cabs() as $c) if ($c['id'] === $o['ext_cab']) try {
-            self::api($c, 'delivery/save_declaration_id', ['order_id' => (int)$o['ext_id'], 'declaration_id' => $o['ttn'], 'delivery_type' => $o['ship'] === 'ukr' ? 'ukrposhta' : 'nova_poshta']);
+        [$cab, $eid] = !empty($o['prom_ref']) ? explode(':', $o['prom_ref'], 2) : [$o['ext_cab'], $o['ext_id']];
+        foreach (self::cabs() as $c) if ((string)$c['id'] === (string)$cab) try {
+            self::api($c, 'delivery/save_declaration_id', ['order_id' => (int)$eid, 'declaration_id' => $o['ttn'], 'delivery_type' => $o['ship'] === 'ukr' ? 'ukrposhta' : 'nova_poshta']);
             Orders::log($id, 'ТТН передано на Prom');
         } catch (UserError $e) { Orders::log($id, 'ТТН не передано на Prom: ' . $e->getMessage()); }
     }

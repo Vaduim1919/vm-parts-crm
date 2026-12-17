@@ -52,4 +52,6 @@ return [1 => [
 "ALTER TABLE receipts MODIFY num INT NOT NULL",
 ], 8 => [
 "UPDATE money SET category=CASE category WHEN 'Client''s payment for service, goods' THEN 'Оплата від клієнта' WHEN 'Payout' THEN 'Виплата' WHEN 'Prepayment' THEN 'Передоплата' WHEN 'Payments to suppliers of goods and spare parts' THEN 'Оплата постачальнику' WHEN 'Clients refund' THEN 'Повернення клієнту' WHEN 'Refunds from the supplier' THEN 'Повернення від постачальника' WHEN 'RO App' THEN 'Без статті' ELSE category END WHERE ext IS NOT NULL",
+], 9 => [
+"ALTER TABLE orders ADD prom_ref VARCHAR(60) NULL, ADD KEY (prom_ref)",
 ]];

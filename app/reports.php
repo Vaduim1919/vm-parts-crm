@@ -107,6 +107,7 @@ final class More {
         $ck('Прихід без постачальника', 'Борг за ним нікому не записаний.', 'FROM receipts r WHERE r.supplier_id IS NULL AND r.legacy=0', "'receipts' go,CONCAT('Прихід №',r.num) name,r.total val", 'r.id DESC');
         $ck('Постачальник без початкового боргу', 'Гроші → Борги → «Звірити з RO App».', "FROM contacts c WHERE c.is_supplier=1 AND c.debt0 IS NULL AND EXISTS(SELECT 1 FROM receipts r WHERE r.supplier_id=c.id AND r.legacy=1)", "CONCAT('c',c.id) go,c.name,NULL val", 'c.name');
         $ck('Однакові оплати поспіль', 'Дві однакові суми за одним замовленням протягом 10 хвилин. Можливо, оплату прийняли двічі.', "FROM money m JOIN money x ON x.order_id=m.order_id AND x.id>m.id AND x.amount=m.amount AND x.account_id=m.account_id AND ABS(TIMESTAMPDIFF(SECOND,m.created_at,x.created_at))<600 JOIN orders o ON o.id=m.order_id LEFT JOIN contacts c ON c.id=o.client_id WHERE m.kind='order' AND m.amount>0", "$ORD,m.amount val", 'm.id DESC');
+        $d = Prom::dups(); array_unshift($o, ['title' => 'Замовлення з Prom уже є в RO App', 'hint' => 'Те саме замовлення записане двічі: телефон, сума й дата збігаються. Лишиться те, що з RO App, з ТТН і статусом.', 'n' => count($d), 'act' => 'prom.merge', 'rows' => array_map(fn($x) => ['go' => 'o' . $x['id'], 'name' => "№{$x['num']} {$x['name']} = №{$x['twin_num']}", 'val' => $x['total']], $d)]);
         return ['checks' => $o, 'at' => now()];
     }
     static function carSave(array $d): array {
