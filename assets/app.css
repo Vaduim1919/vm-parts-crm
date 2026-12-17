@@ -108,3 +108,7 @@ code,pre{background:var(--soft);padding:9px 11px;border-radius:8px;display:block
 }
 @media(prefers-reduced-motion:no-preference){.dr{animation:in .16s ease-out}@keyframes in{from{transform:translateX(30px);opacity:.4}}}
 @media print{.side,.top,.bot,.ov{display:none}}
+.top .sug{flex:0 1 460px}.top .find{width:100%}.top .sug .dd{max-height:70vh}.top .dd button>:nth-child(even){justify-self:end}.dd button.all{color:var(--link);display:block}
+.tk{border-bottom:1px solid var(--line);padding-bottom:9px;align-items:center}.tk:last-child{border:0;padding-bottom:0}.tk>button{border:0;background:none;text-align:left;padding:2px 0;cursor:pointer;display:grid;overflow-wrap:anywhere}.tk>button:hover span:first-child{color:var(--link)}
+@media(max-width:860px){.top .sug{flex:1}.top .sug .dd{position:fixed;left:8px;right:8px;top:58px}.dr>header .row.nw{flex-wrap:wrap}.dr>header select{order:1;flex:1 0 100%;max-width:none!important}}
+@media(max-width:860px){.page .tk{flex-wrap:wrap}.page .tk>button{flex:1 0 calc(100% - 40px)}.page .tk>a:not(.hp){margin-left:29px}}

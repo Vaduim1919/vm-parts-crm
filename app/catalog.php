@@ -79,6 +79,7 @@ final class Contacts {
     static function delete(int $id): array {
         Auth::need('delete');
         if (Db::val('SELECT 1 FROM orders WHERE client_id=? LIMIT 1', [$id]) || Db::val('SELECT 1 FROM receipts WHERE supplier_id=? LIMIT 1', [$id]) || Db::val('SELECT 1 FROM money WHERE contact_id=? LIMIT 1', [$id])) throw new UserError('Є замовлення, приходи або оплати цього контакту, тому видалити його не можна');
+        Db::run('UPDATE tasks SET contact_id=NULL WHERE contact_id=?', [$id]);
         Db::run('DELETE FROM contacts WHERE id=?', [$id]);
         return ['ok' => true];
     }

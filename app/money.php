@@ -112,6 +112,7 @@ final class Admin {
         $a = Set::all(); $o = [];
         foreach (self::OPEN as $k) $o[$k] = in_array($k, self::SECRET, true) ? (!empty($a[$k]) ? '••••' . substr($a[$k], -4) : '') : ($a[$k] ?? '');
         $o['prom'] = array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name'], 'on' => $c['on'], 'token' => $c['token'] ? '••••' . substr($c['token'], -4) : '', 'last' => $c['last'] ?? '', 'error' => $c['error'] ?? ''], $a['prom'] ?? []);
+        $o['msgs'] = Msg::all();
         return ['settings' => $o, 'users' => Db::all('SELECT id,name,login,role,perms,active,seen_at FROM users ORDER BY active DESC,id'), 'statuses' => array_values(Orders::statuses()), 'accounts' => Money::accounts(),
             'backups' => Backup::list(), 'update' => Update::info(), 'ro' => RoApi::state(), 'cron' => Set::get('cron_last', ''), 'version' => CRM_VERSION, 'php' => PHP_VERSION, 'cron_cmd' => '* * * * * ' . (is_executable(PHP_BINDIR . '/php') ? PHP_BINDIR . '/php' : 'php') . ' ' . dirname(__DIR__) . '/cron.php'];
     }
@@ -122,6 +123,7 @@ final class Admin {
             if (in_array($k, self::SECRET, true) && str_starts_with((string)$d[$k], '••••')) continue;
             Set::put($k, is_array($d[$k]) ? array_values(array_filter(array_map(fn($x) => s($x, 80), $d[$k]), fn($x) => $x !== '')) : s($d[$k], 5000));
         }
+        if (isset($d['msgs']) && is_array($d['msgs'])) Msg::save($d['msgs']);
         if (isset($d['prom']) && is_array($d['prom'])) {
             $was = array_column(Set::get('prom', []), null, 'id'); $out = [];
             foreach ($d['prom'] as $c) {

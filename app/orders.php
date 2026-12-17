@@ -52,7 +52,7 @@ final class Orders {
         return [implode(' AND ', $w), $p];
     }
     const CARD = "o.id,o.num,o.status_id,o.status_at,o.total,o.paid,o.source,o.ship,o.ship_city,o.ttn,o.track_text,o.track_code,o.arrived_at,o.pay,o.note,o.alert,o.car,o.created_at,o.profit,o.manager_id,o.legacy,c.name client,c.phone,
-        (SELECT x.name FROM order_items x WHERE x.order_id=o.id ORDER BY x.sort,x.id LIMIT 1) item,(SELECT COUNT(*) FROM order_items x WHERE x.order_id=o.id) items_n,(SELECT COUNT(*) FROM events e WHERE e.order_id=o.id AND e.kind='comment') comments";
+        (SELECT x.name FROM order_items x WHERE x.order_id=o.id ORDER BY x.sort,x.id LIMIT 1) item,(SELECT COUNT(*) FROM order_items x WHERE x.order_id=o.id) items_n,(SELECT COUNT(*) FROM events e WHERE e.order_id=o.id AND e.kind='comment') comments,(SELECT MIN(t.due_at) FROM tasks t WHERE t.order_id=o.id AND t.done_at IS NULL) task_at";
     const FROM = ' FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=o.client_id ';
 
     static function board(array $f): array {
@@ -97,6 +97,7 @@ final class Orders {
         $o['events'] = Db::all('SELECT e.*, u.name user FROM events e LEFT JOIN users u ON u.id=e.user_id WHERE e.order_id=? ORDER BY e.id DESC', [$id]);
         $o['files'] = Db::all('SELECT id,name,mime,size,created_at FROM files WHERE order_id=? ORDER BY id', [$id]);
         $o['pays'] = Db::all('SELECT m.id,m.amount,m.kind,m.category,m.note,m.created_at,a.name account FROM money m JOIN accounts a ON a.id=m.account_id WHERE m.order_id=? ORDER BY m.id', [$id]);
+        $o['tasks'] = Tasks::forOrder($id);
         return self::hide($o);
     }
 
@@ -297,7 +298,7 @@ final class Orders {
             foreach (Db::all("SELECT product_id, SUM(qty) qty FROM stock_moves WHERE order_id=? AND kind='order' GROUP BY product_id", [$id]) as $r) if ($r['qty'] != 0) Products::move((int)$r['product_id'], -$r['qty'], 'fix', ['note' => "Видалено замовлення №{$o['num']}"]);
             Db::run('UPDATE stock_moves SET order_id=NULL WHERE order_id=?', [$id]);
             foreach (Db::all('SELECT path FROM files WHERE order_id=?', [$id]) as $f) @unlink(dataDir('files') . '/' . $f['path']);
-            foreach (['files', 'events', 'order_items'] as $t) Db::run("DELETE FROM $t WHERE order_id=?", [$id]);
+            foreach (['files', 'events', 'order_items', 'tasks'] as $t) Db::run("DELETE FROM $t WHERE order_id=?", [$id]);
             Db::run('UPDATE leads SET order_id=NULL WHERE order_id=?', [$id]);
             Db::run('DELETE FROM orders WHERE id=?', [$id]);
         });
