@@ -50,4 +50,6 @@ return [1 => [
 ], 7 => [
 "ALTER TABLE contacts ADD debt0 DECIMAL(12,2) NULL, ADD person VARCHAR(190) NOT NULL DEFAULT ''",
 "ALTER TABLE receipts MODIFY num INT NOT NULL",
+], 8 => [
+"UPDATE money SET category=CASE category WHEN 'Client''s payment for service, goods' THEN 'Оплата від клієнта' WHEN 'Payout' THEN 'Виплата' WHEN 'Prepayment' THEN 'Передоплата' WHEN 'Payments to suppliers of goods and spare parts' THEN 'Оплата постачальнику' WHEN 'Clients refund' THEN 'Повернення клієнту' WHEN 'Refunds from the supplier' THEN 'Повернення від постачальника' WHEN 'RO App' THEN 'Без статті' ELSE category END WHERE ext IS NOT NULL",
 ]];

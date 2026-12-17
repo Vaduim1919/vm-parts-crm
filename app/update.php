@@ -3,7 +3,7 @@
 final class Update {
     const REPO = 'Vaduim1919/vm-parts-crm';
     private static function get(string $path): string {
-        $c = curl_init((cfg('gh_url') ?: 'https://raw.githubusercontent.com') . '/' . (Set::get('gh_repo') ?: self::REPO) . '/main/' . $path);
+        $c = curl_init((cfg('gh_url') ?: 'https://raw.githubusercontent.com') . '/' . (Set::get('gh_repo') ?: self::REPO) . '/main/' . $path . '?t=' . time());
         curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 60, CURLOPT_CONNECTTIMEOUT => 8, CURLOPT_HTTPHEADER => ['Cache-Control: no-cache'], CURLOPT_USERAGENT => 'VMPartsCRM']);
         $r = curl_exec($c); $code = (int)curl_getinfo($c, CURLINFO_RESPONSE_CODE);
         if ($code === 404) throw new UserError('На GitHub ще немає оновлень у репозиторії ' . (Set::get('gh_repo') ?: self::REPO));

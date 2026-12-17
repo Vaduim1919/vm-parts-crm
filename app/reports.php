@@ -46,7 +46,7 @@ final class More {
     /** Усе, що показує картка клієнта понад самі поля. */
     static function contact(array $c): array {
         $id = (int)$c['id']; $x = Auth::can('profit');
-        $s = Db::one("SELECT COUNT(*) n, COALESCE(SUM(s.stage='done'),0) done, COALESCE(SUM(s.stage='cancel' OR s.code='returning'),0) refused, COALESCE(SUM(IF(s.stage='done',o.total,0)),0) total, COALESCE(SUM(IF(s.stage='done',o.profit,0)),0) profit, COALESCE(SUM(IF(s.stage IN('ship','done') AND COALESCE(s.code,'')<>'returning',o.total-o.paid,0)),0) debt, MIN(o.created_at) first_at, MAX(o.created_at) last_at FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=?", [$id]);
+        $s = Db::one("SELECT COUNT(*) n, COALESCE(SUM(s.stage='done'),0) done, COALESCE(SUM(s.stage='cancel' OR s.code='returning'),0) refused, COALESCE(SUM(IF(s.stage='done',o.total,0)),0) total, COALESCE(SUM(IF(s.stage='done',o.profit,0)),0) profit, COALESCE(SUM(IF(s.stage IN('ship','done') AND COALESCE(s.code,'') NOT IN('sent','arrived','returning'),GREATEST(o.total-o.paid,0),0)),0) debt, COALESCE(SUM(IF(s.code IN('sent','arrived'),GREATEST(o.total-o.paid,0),0)),0) road, MIN(o.created_at) first_at, MAX(o.created_at) last_at FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=?", [$id]);
         $s['returned'] = (float)Db::val('SELECT COALESCE(SUM(r.qty*r.price),0) FROM returns r JOIN orders o ON o.id=r.order_id WHERE o.client_id=?', [$id]); $s['done'] = (int)$s['done']; $s['refused'] = (int)$s['refused'];
         if (!$x) unset($s['profit']);
         $cars = Db::all('SELECT id,car,vin,plate FROM contact_cars WHERE contact_id=? ORDER BY id DESC', [$id]); $was = array_map(fn($k) => mb_strtolower($k['car']), $cars);
@@ -62,6 +62,52 @@ final class More {
             $o['bought'] = Db::all('SELECT i.product_id,p.name,p.sku,SUM(i.qty) qty,SUM(i.qty*i.price) total,MAX(r.created_at) last_at,SUBSTRING_INDEX(GROUP_CONCAT(i.price ORDER BY r.id DESC),\',\',1) cost FROM receipt_items i JOIN receipts r ON r.id=i.receipt_id JOIN products p ON p.id=i.product_id WHERE r.supplier_id=? GROUP BY i.product_id,p.name,p.sku HAVING qty>0 ORDER BY last_at DESC LIMIT 100', [$id]);
         }
         return $o;
+    }
+    /** Баланс по кроках: кожен документ і скільки лишилось після нього. Плюс у боргу: для постачальника винні ми, для клієнта винен він. */
+    static function ledger(array $d): array {
+        $c = Db::one('SELECT * FROM contacts WHERE id=?', [(int)($d['id'] ?? 0)]) ?? throw new UserError('Контакт не знайдено'); $id = (int)$c['id']; $sup = !empty($d['supplier']); $E = [];
+        if ($sup) {
+            Auth::need('profit');
+            foreach (Db::all('SELECT id,num,total,created_at,invoice,legacy FROM receipts WHERE supplier_id=?', [$id]) as $r) $E[] = ['at' => $r['created_at'], 'text' => ($r['total'] < 0 ? 'Повернення ' : 'Прихід ') . ($r['num'] < 0 ? 'П' . -$r['num'] : '№' . $r['num']) . ($r['invoice'] !== '' ? ", {$r['invoice']}" : ''), 'change' => $r['total'], 'old' => (int)$r['legacy']];
+            foreach (Db::all("SELECT m.*,a.name account FROM money m JOIN accounts a ON a.id=m.account_id WHERE m.contact_id=? AND m.order_id IS NULL AND m.kind<>'transfer'", [$id]) as $m) $E[] = ['at' => $m['created_at'], 'text' => implode(', ', array_filter([$m['category'], $m['account'], $m['note']])), 'change' => $m['amount'], 'old' => $m['ext'] !== null ? 1 : 0];
+            $bal = (float)$c['debt0'] + array_sum(array_map(fn($e) => $e['old'] ? 0 : $e['change'], $E)); $known = $c['debt0'] !== null;
+        } else {
+            foreach (Db::all("SELECT o.id,o.num,o.total,o.paid0,o.created_at,o.legacy,s.name st FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=? AND s.stage IN('ship','done') AND COALESCE(s.code,'')<>'returning'", [$id]) as $o) { $E[] = ['at' => $o['created_at'], 'text' => "Замовлення №{$o['num']}, " . mb_strtolower($o['st']), 'change' => $o['total'], 'old' => 0, 'order_id' => $o['id']]; if ((float)$o['paid0'] != 0) $E[] = ['at' => $o['created_at'], 'text' => "Оплачено в RO App, №{$o['num']}", 'change' => -(float)$o['paid0'], 'old' => 0, 'order_id' => $o['id']]; }
+            foreach (Db::all("SELECT m.amount,m.created_at,m.category,m.note,o.num,o.id oid,a.name account FROM money m JOIN orders o ON o.id=m.order_id JOIN accounts a ON a.id=m.account_id WHERE o.client_id=? AND m.kind='order'", [$id]) as $m) $E[] = ['at' => $m['created_at'], 'text' => "{$m['category']} №{$m['num']}, {$m['account']}", 'change' => -$m['amount'], 'old' => 0, 'order_id' => $m['oid']];
+            $bal = array_sum(array_column($E, 'change')); $known = true;
+        }
+        usort($E, fn($a, $b) => $b['at'] <=> $a['at']); $now = round($bal, 2);
+        foreach ($E as &$e) { $e['bal'] = round($bal, 2); $bal -= $e['change']; } unset($e);
+        return ['now' => $now, 'known' => $known, 'rest' => round($bal, 2), 'rows' => array_slice($E, 0, empty($d['all']) ? 300 : 100000), 'n' => count($E)];
+    }
+    /** Звірка постачальників із RO App: документи проти вписаного балансу. */
+    static function recon(): array {
+        Auth::need('money'); Auth::need('profit');
+        return ['rows' => array_map(function ($r) { $r['calc'] = round($r['rin'] - $r['rback'] - $r['rpaid'], 2); return $r; }, array_map(fn($r) => ['rin' => (float)$r['rin'], 'rback' => (float)$r['rback'], 'rpaid' => (float)$r['rpaid']] + $r, Db::all("SELECT c.id,c.name,c.debt0,(SELECT COALESCE(SUM(total),0) FROM receipts r WHERE r.supplier_id=c.id AND r.legacy=1 AND r.total>0) rin,(SELECT -COALESCE(SUM(total),0) FROM receipts r WHERE r.supplier_id=c.id AND r.legacy=1 AND r.total<0) rback,(SELECT -COALESCE(SUM(m.amount),0) FROM money m WHERE m.contact_id=c.id AND m.order_id IS NULL AND m.kind<>'transfer' AND m.ext IS NOT NULL) rpaid FROM contacts c WHERE c.is_supplier=1 ORDER BY rin DESC")))];
+    }
+    static function reconSave(array $d): array {
+        Auth::need('money'); Auth::need('profit');
+        Db::tx(function () use ($d) { foreach ((array)($d['rows'] ?? []) as $id => $v) Db::run('UPDATE contacts SET debt0=? WHERE id=? AND is_supplier=1', [s($v) === '' ? null : n($v), (int)$id]); });
+        return ['ok' => true];
+    }
+    /** Перевірка точності: усе, що заважає вірити цифрам. */
+    static function audit(): array {
+        Auth::need('reports'); Auth::need('profit'); Auth::need('money'); $o = [];
+        $ck = function (string $t, string $hint, string $from, string $pick, string $order = '1', array $p = []) use (&$o) { $n = (int)Db::val("SELECT COUNT(*) $from", $p); $o[] = ['title' => $t, 'hint' => $hint, 'n' => $n, 'rows' => $n ? Db::all("SELECT $pick $from ORDER BY $order LIMIT 100", $p) : []]; };
+        $ORD = "CONCAT('o',o.id) go, CONCAT('№',o.num,' ',COALESCE(c.name,'')) name"; $J = 'FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=o.client_id';
+        $ck('Залишок не дорівнює руху товару', 'Має бути 0. Якщо ні, зробіть переоблік цих товарів.', 'FROM products p WHERE ABS(p.qty-COALESCE((SELECT SUM(m.qty) FROM stock_moves m WHERE m.product_id=p.id),0))>0.001', "CONCAT('p',p.id) go,p.name,p.qty val");
+        $ck('Мінусовий залишок', 'Продали більше, ніж оприбуткували. Зробіть прихід або виправте залишок.', 'FROM products p WHERE p.qty<-0.001', "CONCAT('p',p.id) go,p.name,p.qty val", 'p.qty');
+        $ck('Оплати замовлення не дорівнюють касі', 'Має бути 0.', "$J WHERE ABS(o.paid-o.paid0-COALESCE((SELECT SUM(m.amount) FROM money m WHERE m.order_id=o.id AND m.kind='order'),0))>0.009", "$ORD,o.paid val", 'o.num DESC');
+        $ck('Сума замовлення не дорівнює товарам', 'Відкрийте замовлення й збережіть його ще раз.', "$J WHERE ABS(o.total-GREATEST(0,COALESCE((SELECT SUM((i.qty-i.ret)*i.price) FROM order_items i WHERE i.order_id=o.id),0)-o.discount))>0.05", "$ORD,o.total val", 'o.num DESC');
+        $ck('Продано без закупівельної ціни', 'Прибуток за цими замовленнями завищений. Впишіть закупку в товарі замовлення.', "$J WHERE s.stage='done' AND o.closed_at>NOW()-INTERVAL 60 DAY AND EXISTS(SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.cost<=0 AND i.qty>i.ret)", "$ORD,o.total val", 'o.num DESC');
+        $ck('Забрали, але гроші не прийшли', 'Прийміть оплату або з’ясуйте, де гроші.', "$J WHERE s.stage IN('ship','done') AND COALESCE(s.code,'') NOT IN('sent','arrived','returning') AND o.total>o.paid+0.009", "$ORD,o.total-o.paid val", 'o.status_at');
+        $ck('Переплата або гроші за скасоване', 'Поверніть клієнту гроші або зарахуйте в інше замовлення.', "$J WHERE (s.stage='cancel' AND o.paid>0.009) OR o.paid>o.total+0.009", "$ORD,IF(s.stage='cancel',o.paid,o.paid-o.total) val", 'o.num DESC');
+        $ck('У доставці понад 30 днів', 'Посилку давно забрали або повернули. Знайдіть ТТН чи закрийте замовлення.', "$J WHERE s.code IN('sent','arrived') AND o.created_at<NOW()-INTERVAL 30 DAY", "$ORD,o.total-o.paid val", 'o.created_at');
+        $ck('У дорозі без ТТН', 'CRM не може стежити за цими посилками.', "$J WHERE s.code IN('sent','arrived') AND o.ship IN('np','ukr') AND o.ttn=''", "$ORD,o.total val", 'o.num DESC');
+        $ck('Прихід без постачальника', 'Борг за ним нікому не записаний.', 'FROM receipts r WHERE r.supplier_id IS NULL AND r.legacy=0', "'receipts' go,CONCAT('Прихід №',r.num) name,r.total val", 'r.id DESC');
+        $ck('Постачальник без початкового боргу', 'Гроші → Борги → «Звірити з RO App».', "FROM contacts c WHERE c.is_supplier=1 AND c.debt0 IS NULL AND EXISTS(SELECT 1 FROM receipts r WHERE r.supplier_id=c.id AND r.legacy=1)", "CONCAT('c',c.id) go,c.name,NULL val", 'c.name');
+        $ck('Однакові оплати поспіль', 'Дві однакові суми за одним замовленням протягом 10 хвилин. Можливо, оплату прийняли двічі.', "FROM money m JOIN money x ON x.order_id=m.order_id AND x.id>m.id AND x.amount=m.amount AND x.account_id=m.account_id AND ABS(TIMESTAMPDIFF(SECOND,m.created_at,x.created_at))<600 JOIN orders o ON o.id=m.order_id LEFT JOIN contacts c ON c.id=o.client_id WHERE m.kind='order' AND m.amount>0", "$ORD,m.amount val", 'm.id DESC');
+        return ['checks' => $o, 'at' => now()];
     }
     static function carSave(array $d): array {
         $c = (int)($d['contact_id'] ?? 0); Db::val('SELECT 1 FROM contacts WHERE id=?', [$c]) ?? throw new UserError('Клієнта не знайдено');

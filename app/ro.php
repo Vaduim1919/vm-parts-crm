@@ -29,7 +29,7 @@ final class RoFiles {
     private static function path(string $id): string { if (!preg_match('/^[a-f0-9]{24}$/', $id) || !is_file($p = dataDir('tmp') . "/$id")) throw new UserError('Завантажте файл ще раз'); return $p; }
     private static function kind(array $h): ?string {
         $t = mb_strtolower(implode('|', $h)); $has = fn(string $re) => (bool)preg_match("~$re~u", $t);
-        return match (true) { $has('повернення[^|]*№|№[^|]*повернення|supplier return|return №') && $has('постачальник|supplier') => 'supreturns', $has('оприбуткування №|receipt №|posting') => 'receipts', $has('касир|cashier') && $has('сума|amount') => 'money', $has('повне ім.я|full name') && $has('телефон|phone') => 'contacts', $has('залишок|in stock|qty') && $has('артикул|sku') && $has('найменування|name') => 'stock', $has('статус|status') && $has('клієнт|client') => 'orders', default => null };
+        return match (true) { $has('повернення[^|]*№|№[^|]*повернення|supplier return|return №') && $has('постачальник|supplier') => 'supreturns', $has('оприбуткування №|receipt №|posting') => 'receipts', $has('касир|cashier') && $has('сума|amount') => 'money', $has('повне ім.я|full name|компанія|баланс') && $has('телефон|phone') => 'contacts', $has('залишок|in stock|qty') && $has('артикул|sku') && $has('найменування|name') => 'stock', $has('статус|status') && $has('клієнт|client') => 'orders', default => null };
     }
     static function upload(array $f): array {
         Auth::need('settings');
@@ -55,18 +55,20 @@ final class RoFiles {
         return $res + ['kind' => $k, 'title' => self::NAME[$k]];
     }
     private static function contacts(array $rows, callable $c): array {
-        $I = ['name' => $c('повне ім.я', 'full name'), 'phone' => $c('^телефон', 'phone'), 'adr' => $c('^адрес', 'address'), 'mail' => $c('email'), 'sup' => $c('постачальник', 'supplier'), 'note' => $c('примітк', 'note'), 'src' => $c('utm source'), 'bal' => $c('^баланс', 'balance'), 'at' => $c('дата створення', 'created'), 'city' => $c('^місто'), 'np' => $c('номер нп')];
+        $I = ['name' => $c('повне ім.я', 'full name'), 'org' => $c('^компанія', '^назва', 'company', '^організація'), 'phone' => $c('^телефон', 'phone'), 'adr' => $c('^адрес', 'address'), 'mail' => $c('email'), 'sup' => $c('постачальник', 'supplier'), 'note' => $c('примітк', 'note'), 'src' => $c('utm source'), 'bal' => $c('^баланс', 'balance'), 'at' => $c('дата створення', 'created'), 'city' => $c('^місто'), 'np' => $c('номер нп')];
         $a = $u = $s = 0;
         foreach ($rows as $r) {
-            $g = fn(string $k) => $I[$k] >= 0 ? trim($r[$I[$k]] ?? '') : ''; $name = s(preg_replace('/\s+/u', ' ', $g('name')), 190);
+            $g = fn(string $k) => $I[$k] >= 0 ? trim($r[$I[$k]] ?? '') : ''; $name = s(preg_replace('/\s+/u', ' ', $g('name')), 190); $org = s(preg_replace('/\s+/u', ' ', $g('org')), 190); if ($name === '') $name = $org;
             $phs = array_values(array_filter(array_map('trim', preg_split('/[,;]/', $g('phone'))))); $ph = phoneN($phs[0] ?? '');
             if ($name === '' && $ph === '') { $s++; continue; }
             $adr = $g('adr'); $city = $g('city') ?: (preg_match('/^(?:Нова Пошта\s+)?([^,\d]{2,40}),/u', $adr, $m) ? trim($m[1]) : '');
             $v = ['address' => s($adr ?: ($g('np') !== '' ? 'Нова Пошта №' . $g('np') : '')), 'city' => s($city, 120), 'email' => s($g('mail'), 120), 'note' => s($g('note'), 5000), 'source' => s($g('src'), 40), 'phone2' => s(isset($phs[1]) ? phoneF($phs[1]) : '', 40)];
             $bal = Prom::sum($g('bal')); $at = Sheet::date($g('at')) ?? now(); $sup = preg_match('/^(так|yes|1)$/iu', $g('sup'));
-            $x = $ph !== '' ? Db::one('SELECT * FROM contacts WHERE phone_n=? LIMIT 1', [$ph]) : Db::one('SELECT * FROM contacts WHERE name=? LIMIT 1', [$name]);
+            $by = $org !== '' ? Db::one('SELECT * FROM contacts WHERE is_supplier=1 AND name IN(?,?) LIMIT 1', [$org, $name]) : Db::one('SELECT * FROM contacts WHERE is_supplier=1 AND is_client=0 AND name=? LIMIT 1', [$name]);
+            $x = $by ?? ($ph !== '' ? Db::one('SELECT * FROM contacts WHERE phone_n=? LIMIT 1', [$ph]) : Db::one('SELECT * FROM contacts WHERE name=? LIMIT 1', [$name]));
+            if ($x && ($x['is_supplier'] || $sup) && $I['bal'] >= 0 && $g('bal') !== '' && $x['debt0'] === null) Db::update('contacts', (int)$x['id'], ['debt0' => -$bal]); // мінус у RO App: винні ми
             if ($x) { $v = array_filter($v, fn($q, $k) => $q !== '' && (string)$x[$k] === '', ARRAY_FILTER_USE_BOTH) + ['balance0' => $bal, 'created_at' => min($at, $x['created_at'])]; if ($sup) $v['is_supplier'] = 1; Db::update('contacts', $x['id'], $v); $u++; }
-            else { Db::insert('contacts', $v + ['name' => $name ?: phoneF($ph), 'phone' => $ph ? phoneF($ph) : '', 'phone_n' => $ph, 'is_client' => 1, 'is_supplier' => $sup ? 1 : 0, 'balance0' => $bal, 'created_at' => $at]); $a++; }
+            else { Db::insert('contacts', $v + ['name' => $name ?: phoneF($ph), 'phone' => $ph ? phoneF($ph) : '', 'phone_n' => $ph, 'is_client' => 1, 'is_supplier' => $sup ? 1 : 0, 'balance0' => $bal, 'debt0' => $sup && $g('bal') !== '' ? -$bal : null, 'created_at' => $at]); $a++; }
         }
         return ['added' => $a, 'updated' => $u, 'skipped' => $s];
     }
@@ -298,12 +300,13 @@ final class RoApi {
                 $its = []; foreach (json_decode((string)Db::val("SELECT json FROM ro_raw WHERE kind='items' AND ext_id=?", [$rid]), true) ?: [] as $k => $i) {
                     $q = Prom::sum(self::pick($i, 'quantity', 'amount') ?? 1) ?: 1; $pr = Prom::sum($i['price'] ?? 0); $ds = Prom::sum(self::pick($i, 'discount.amount', 'discount_value') ?? 0); if (!$ds && ($pc = (float)(self::pick($i, 'discount.percentage') ?? 0))) $ds = $pr * $q * $pc / 100;
                     $sku = s(self::pick($i, 'entity.sku', 'entity.code', 'sku', 'article', 'code') ?? '', 80); $nm = s(self::pick($i, 'entity.title', 'entity.name', 'title', 'name') ?? '') ?: 'Товар';
-                    $its[] = ['name' => $nm, 'sku' => $sku, 'qty' => $q, 'price' => round($pr - $ds / $q, 2), 'cost' => Prom::sum($i['cost'] ?? 0), 'sort' => $k, 'buy' => 'stock', 'product_id' => $sku !== '' ? Db::val('SELECT id FROM products WHERE sku_n=? ORDER BY active DESC,id LIMIT 1', [skuN($sku)]) : null];
+                    $its[] = ['name' => $nm, 'sku' => $sku, 'qty' => $q, 'price' => round($pr - $ds / $q, 2), 'cost' => Prom::sum($i['cost'] ?? 0), 'ret' => !empty($i['is_refunded']) ? $q : 0, 'sort' => $k, 'buy' => 'stock', 'product_id' => $sku !== '' ? Db::val('SELECT id FROM products WHERE sku_n=? ORDER BY active DESC,id LIMIT 1', [skuN($sku)]) : null];
                 }
-                $sum = round(array_sum(array_map(fn($i) => $i['qty'] * $i['price'], $its)), 2); $cost = round(array_sum(array_map(fn($i) => $i['qty'] * $i['cost'], $its)), 2);
+                $sum = round(array_sum(array_map(fn($i) => ($i['qty'] - $i['ret']) * $i['price'], $its)), 2); $cost = round(array_sum(array_map(fn($i) => ($i['qty'] - $i['ret']) * $i['cost'], $its)), 2); $disc = 0;
+                if ($its && $o['total'] !== null && ($tt = Prom::sum($o['total'])) > 0 && $sum - $tt > 0.009) { $disc = round($sum - $tt, 2); $sum = $tt; } // знижка на все замовлення
                 if (!$its) { $sum = Prom::sum($o['total'] ?? 0); $its = [['name' => 'Товари не вказано в RO App', 'sku' => '', 'qty' => 1, 'price' => $sum, 'cost' => 0, 'sort' => 0, 'buy' => 'stock', 'product_id' => null]]; }
-                $adr = $cl ? Db::one('SELECT city,address FROM contacts WHERE id=?', [$cl]) : null; $mg = is_int($o['manager']) ? ($emp[$o['manager']] ?? '') : $o['manager'];
-                $v = ['status_id' => (int)Orders::byCode($code)['id'], 'status_at' => $o['closed'] ?? $o['at'] ?? now(), 'client_id' => $cl, 'manager_id' => RoMap::user($mg), 'source' => s($o['source'], 40), 'car' => s($o['car'], 190), 'note' => s(trim($o['note'] . ($o['resume'] ? "\n" . $o['resume'] : '')), 5000), 'client_note' => s($o['client_note'], 5000), 'ship_city' => $adr['city'] ?? '', 'ship_wh' => $adr['address'] ?? '', 'total' => $sum, 'cost' => $cost, 'profit' => $code === 'refused' ? 0 : round($sum - $cost, 2), 'legacy' => 1, 'created_at' => $o['at'] ?? now(), 'updated_at' => now(), 'closed_at' => $closed ? ($o['closed'] ?? $o['at'] ?? now()) : null];
+                $adr = $cl ? Db::one('SELECT city,address FROM contacts WHERE id=?', [$cl]) : null; if (($da = self::txt(self::pick($raw, 'delivery_address.address', 'delivery_address') ?? '')) !== '') $adr = ['city' => $adr['city'] ?? '', 'address' => s($da)]; $mg = is_int($o['manager']) ? ($emp[$o['manager']] ?? '') : $o['manager'];
+                $v = ['status_id' => (int)Orders::byCode($code)['id'], 'status_at' => $o['closed'] ?? $o['at'] ?? now(), 'client_id' => $cl, 'manager_id' => RoMap::user($mg), 'source' => s($o['source'], 40), 'car' => s($o['car'], 190), 'note' => s(trim($o['note'] . ($o['resume'] ? "\n" . $o['resume'] : '')), 5000), 'client_note' => s($o['client_note'], 5000), 'ship_city' => $adr['city'] ?? '', 'ship_wh' => $adr['address'] ?? '', 'total' => $sum, 'discount' => $disc, 'cost' => $cost, 'profit' => $code === 'refused' ? 0 : round($sum - $cost, 2), 'legacy' => 1, 'created_at' => $o['at'] ?? now(), 'updated_at' => now(), 'closed_at' => $closed ? ($o['closed'] ?? $o['at'] ?? now()) : null];
                 if ($ex) { $id = (int)$ex['id']; Db::update('orders', $id, $v); Db::run('DELETE FROM order_items WHERE order_id=?', [$id]); $n['updated']++; }
                 else {
                     $same = Db::one('SELECT id,legacy,ver FROM orders WHERE num=?', [$o['num']]);
@@ -318,10 +321,11 @@ final class RoApi {
             $acc = [];
             foreach (self::all('accounts') as $id => [$a]) { $nm = s(self::txt($a), 80) ?: "Каса $id"; $x = Db::val('SELECT id FROM accounts WHERE name=? LIMIT 1', [$nm]); $pm = (string)self::pick($a, 'payment_method', 'type'); $acc[$id] = $x ? (int)$x : Db::insert('accounts', ['name' => $nm, 'kind' => str_contains($pm, 'cashless') || str_contains($pm, 'virtual') ? 'bank' : (str_contains($pm, 'card') ? 'card' : 'cash'), 'sort' => 10]); }
             foreach (self::all('tx') as $tid => [$raw, $pa]) {
+                if (!empty($raw['deleted_at'])) { Db::run('DELETE FROM money WHERE ext=?', ["ro:$pa:$tid"]); continue; } // видалені в RO App операції не рахуємо
                 $t = self::tx($raw); if (!$t['amount'] || !isset($acc[$pa])) continue;
                 $o = $oid[$t['order']] ?? null; $cl = $cid[$t['client']] ?? null; $cn = is_numeric($t['cat']) ? ($cat[(int)$t['cat']] ?? '') : $t['cat'];
                 $kind = $o ? 'order' : ($t['transfer'] ? 'transfer' : ($t['amount'] < 0 ? ($cl && Db::val('SELECT is_supplier FROM contacts WHERE id=?', [$cl]) ? 'supplier' : 'expense') : 'income'));
-                $v = ['account_id' => $acc[$pa], 'amount' => $t['amount'], 'kind' => $kind, 'category' => s($cn ?: 'RO App', 80), 'order_id' => $o, 'contact_id' => $cl, 'note' => s($t['note']), 'user_id' => RoMap::user($t['by']), 'created_at' => $t['at'] ?? now()]; $ext = "ro:$pa:$tid";
+                $v = ['account_id' => $acc[$pa], 'amount' => $t['amount'], 'kind' => $kind, 'category' => self::cat($cn, $t['amount']), 'order_id' => $o, 'contact_id' => $cl, 'note' => s($t['note']), 'user_id' => RoMap::user($t['by']), 'created_at' => $t['at'] ?? now()]; $ext = "ro:$pa:$tid";
                 if ($x = Db::val('SELECT id FROM money WHERE ext=?', [$ext])) Db::update('money', (int)$x, $v); else { Db::insert('money', $v + ['ext' => $ext]); $n['money']++; }
             }
             RoFiles::fixPays();
@@ -338,6 +342,9 @@ final class RoApi {
         if (!Set::get('ro_applied')) Set::put('ro_applied', now());
         return $r + self::verify();
     }
+    /** Англійські назви статей RO App українською. */
+    const CAT = ["Client's payment for service, goods" => 'Оплата від клієнта', 'Payout' => 'Виплата', 'Prepayment' => 'Передоплата', 'Payments to suppliers of goods and spare parts' => 'Оплата постачальнику', 'Clients refund' => 'Повернення клієнту', 'Refunds from the supplier' => 'Повернення від постачальника', 'RO App' => 'Без статті'];
+    static function cat(string $c, float $a = 0): string { return s(self::CAT[$c] ?? ($c ?: 'Без статті'), 80); }
     private static function phone(array $p): string { $x = self::pick($p, 'phones', 'phone', 'phone_numbers'); if (is_array($x)) { $x = $x[0] ?? reset($x); if (is_array($x)) $x = self::pick($x, 'phone', 'number', 'value'); } return (string)($x ?? ''); }
     private static function contact(int $rid, array $p, bool $org): int {
         $name = s(trim(preg_replace('/\s+/u', ' ', (string)(self::pick($p, 'name', 'full_name') ?? trim(($p['first_name'] ?? '') . ' ' . ($p['last_name'] ?? ''))))), 190); $raw = self::phone($p); $ph = phoneN($raw); $sup = !empty($p['supplier']) || !empty($p['is_supplier']);
@@ -362,6 +369,6 @@ final class RoApi {
     static function verify(): array {
         $raw = fn(string $k) => (int)Db::val('SELECT COUNT(*) FROM ro_raw WHERE kind=?', [$k]); $a = [];
         foreach (self::all('accounts') as $id => [$x]) { $nm = s(self::txt($x), 80); $b = self::pick($x, 'balance', 'total', 'amount'); $a[] = ['name' => $nm, 'ro' => $b === null || is_array($b) ? null : Prom::sum($b), 'crm' => (float)Db::val('SELECT COALESCE(SUM(m.amount),0) FROM money m JOIN accounts c ON c.id=m.account_id WHERE c.name=? AND m.ext LIKE ?', [$nm, 'ro:%'])]; }
-        return ['verify' => ['orders' => [$raw('orders'), (int)Db::val("SELECT COUNT(*) FROM orders WHERE ext_cab='ro'")], 'items' => [$raw('orders'), $raw('items')], 'tx' => [$raw('tx'), (int)Db::val("SELECT COUNT(*) FROM money WHERE ext LIKE 'ro:%'")], 'accounts' => $a, 'statuses' => Db::all("SELECT s.name,COUNT(*) n,SUM(o.total) total FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.ext_cab='ro' GROUP BY s.id,s.name,s.sort ORDER BY s.sort")]];
+        return ['verify' => ['orders' => [$raw('orders'), (int)Db::val("SELECT COUNT(*) FROM orders WHERE ext_cab='ro'")], 'items' => [$raw('orders'), $raw('items')], 'tx' => [(function () { $n = 0; foreach (self::all('tx') as [$x]) if (empty($x['deleted_at'])) $n++; return $n; })(), (int)Db::val("SELECT COUNT(*) FROM money WHERE ext LIKE 'ro:%'")], 'accounts' => $a, 'statuses' => Db::all("SELECT s.name,COUNT(*) n,SUM(o.total) total FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.ext_cab='ro' GROUP BY s.id,s.name,s.sort ORDER BY s.sort")]];
     }
 }

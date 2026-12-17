@@ -5,7 +5,11 @@ final class NP {
     static function call(string $m, string $f, array $p = []): array {
         $k = Set::get('np_key', '');
         if (!$k) throw new UserError('Додайте ключ Нової Пошти в налаштуваннях');
-        $j = httpJson(cfg('np_url') ?: self::$url, ['apiKey' => $k, 'modelName' => $m, 'calledMethod' => $f, 'methodProperties' => (object)$p])['json'];
+        for ($i = 0; ; $i++) { // Нова Пошта обмежує частоту запитів: чекаємо й повторюємо
+            $j = httpJson(cfg('np_url') ?: self::$url, ['apiKey' => $k, 'modelName' => $m, 'calledMethod' => $f, 'methodProperties' => (object)$p])['json'];
+            if ($i >= 5 || !empty($j['success']) || !preg_match('/many requests|limit/i', implode(' ', array_map('strval', array_values($j['errors'] ?? []))))) break;
+            sleep(cfg('np_url') ? 0 : 2 + $i * 2);
+        }
         if (empty($j['success'])) throw new UserError('Нова Пошта: ' . (implode('; ', array_map('strval', array_values($j['errors'] ?? []))) ?: 'немає відповіді'));
         return $j['data'] ?? [];
     }
@@ -93,7 +97,8 @@ final class NP {
     /** Підтягує ТТН з кабінету Нової Пошти до замовлень: за телефоном отримувача й датою. */
     static function link(array $d): array {
         Auth::need('settings'); @set_time_limit(600); $m = min(24, max(1, (int)($d['months'] ?? 12))); $docs = [];
-        for ($i = 0; $i < $m; $i++) {
+        $one = isset($d['back']) ? min(24, max(0, (int)$d['back'])) : null; // по місяцю за запит, щоб сторінка не чекала довго
+        for ($i = $one ?? 0; $i < ($one === null ? $m : $one + 1); $i++) {
             $a = strtotime(date('Y-m-01') . " -$i month"); $b = min(time() + 86400, strtotime(date('Y-m-t', $a)));
             for ($p = 1; $p <= 40; $p++) {
                 $L = self::call('InternetDocument', 'getDocumentList', ['DateTimeFrom' => date('d.m.Y', $a), 'DateTimeTo' => date('d.m.Y', $b), 'Page' => (string)$p, 'GetFullList' => '0']); $new = 0;
@@ -102,7 +107,7 @@ final class NP {
                     foreach ($x as $k => $v) if (is_scalar($v) && preg_match('/recipient.*phone/i', $k) && strlen(phoneN($v)) === 12) { $ph = phoneN($v); break; }
                     $docs[$n] = ['n' => $n, 'ref' => (string)($x['Ref'] ?? ''), 'phone' => $ph, 'at' => strtotime((string)(($x['CreateTime'] ?? '') ?: ($x['DateTime'] ?? ''))) ?: $a, 'sum' => (float)($x['Cost'] ?? 0)];
                 }
-                if (!$new) break; usleep(150000);
+                if (!$new) break; usleep(700000);
             }
         }
         uasort($docs, fn($a, $b) => $a['at'] <=> $b['at']); $n = $was = 0; $no = [];

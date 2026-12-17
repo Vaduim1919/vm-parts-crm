@@ -48,15 +48,23 @@ final class Contacts {
         }
         $w = implode(' AND ', $w);
         $per = !empty($f['all']) ? 100000 : 50; $off = (max(1, (int)($f['page'] ?? 1)) - 1) * $per;
-        // борг клієнта — відправлене і не оплачене; борг постачальнику — приходи мінус наші оплати
+        // борг клієнта: забрав і не оплатив; «в дорозі»: оплата при отриманні; борг постачальнику: початковий борг, приходи мінус наші оплати
+        $O = fn(string $e, string $w) => "COALESCE((SELECT SUM($e) FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=c.id AND $w),0)";
+        $debt = $sup ? "(COALESCE(c.debt0,0)+COALESCE((SELECT SUM(r.total) FROM receipts r WHERE r.supplier_id=c.id AND r.legacy=0),0)+COALESCE((SELECT SUM(m.amount) FROM money m WHERE m.contact_id=c.id AND m.kind='supplier' AND m.ext IS NULL),0))"
+            : $O('GREATEST(o.total-o.paid,0)', "s.stage IN('ship','done') AND COALESCE(s.code,'') NOT IN('sent','arrived','returning')");
+        $road = $O('GREATEST(o.total-o.paid,0)', "s.code IN('sent','arrived')"); $adv = $O("IF(s.stage='cancel',o.paid,GREATEST(o.paid-o.total,0))", "o.paid>0");
         $sel = $sup
-            ? "COALESCE((SELECT SUM(r.total) FROM receipts r WHERE r.supplier_id=c.id),0) total, (SELECT COUNT(*) FROM receipts r WHERE r.supplier_id=c.id) orders, COALESCE(c.debt0,0)+COALESCE((SELECT SUM(r.total) FROM receipts r WHERE r.supplier_id=c.id AND r.legacy=0),0)+COALESCE((SELECT SUM(m.amount) FROM money m WHERE m.contact_id=c.id AND m.kind='supplier' AND m.ext IS NULL),0) debt"
-            : "COALESCE((SELECT SUM(o.total) FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=c.id AND s.stage='done'),0) total, (SELECT COUNT(*) FROM orders o WHERE o.client_id=c.id) orders, COALESCE((SELECT SUM(o.total-o.paid) FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=c.id AND s.stage IN('ship','done')),0) debt";
-        $sort = ['name' => 'c.name', 'orders' => 'orders', 'total' => 'total', 'debt' => 'debt'][$f['sort'] ?? ''] ?? 'c.id';
+            ? "COALESCE((SELECT SUM(r.total) FROM receipts r WHERE r.supplier_id=c.id),0) total, (SELECT COUNT(*) FROM receipts r WHERE r.supplier_id=c.id) orders, $debt debt"
+            : "COALESCE((SELECT SUM(o.total) FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=c.id AND s.stage='done'),0) total, (SELECT COUNT(*) FROM orders o WHERE o.client_id=c.id) orders, $debt debt, $road road, $adv adv";
+        if (!$sup || Auth::can('profit')) match ($f['bal'] ?? '') { 'we' => $w .= $sup ? " AND $debt>0.009" : " AND $adv>0.009", 'they' => $w .= $sup ? " AND $debt<-0.009" : " AND $debt>0.009", 'road' => $w .= $sup ? '' : " AND $road>0.009", 'zero' => $w .= $sup ? " AND ABS($debt)<=0.009" : '', 'none' => $w .= $sup ? ' AND c.debt0 IS NULL' : '', default => null };
+        $sort = ['name' => 'c.name', 'orders' => 'orders', 'total' => 'total', 'debt' => 'debt', 'road' => 'road'][$f['sort'] ?? ''] ?? 'c.id';
         $dir = ($f['dir'] ?? 'desc') === 'asc' ? 'ASC' : 'DESC';
         $rows = Db::all("SELECT c.*, $sel FROM contacts c WHERE $w ORDER BY $sort $dir, c.id DESC LIMIT $per OFFSET $off", $p);
         if ($sup && !Auth::can('profit')) foreach ($rows as &$r) unset($r['total'], $r['debt']);
-        return ['rows' => $rows, 'sum' => ['n' => (int)Db::val("SELECT COUNT(*) FROM contacts c WHERE $w", $p)], 'per' => $per];
+        $s = ['n' => (int)Db::val("SELECT COUNT(*) FROM contacts c WHERE $w", $p)];
+        if ($sup && Auth::can('profit')) $s += Db::one("SELECT COALESCE(SUM(GREATEST(debt,0)),0) plus, COALESCE(SUM(GREATEST(-debt,0)),0) minus FROM (SELECT $debt debt FROM contacts c WHERE $w) t", $p);
+        elseif (!$sup && Auth::can('money')) $s += Db::one("SELECT COALESCE(SUM(debt),0) debt, COALESCE(SUM(road),0) road, COALESCE(SUM(adv),0) adv FROM (SELECT $debt debt,$road road,$adv adv FROM contacts c WHERE $w) t", $p);
+        return ['rows' => $rows, 'sum' => $s, 'per' => $per];
     }
     static function get(int $id): array {
         $c = Db::one('SELECT * FROM contacts WHERE id=?', [$id]) ?? throw new UserError('Контакт не знайдено');
