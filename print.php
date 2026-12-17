@@ -20,11 +20,11 @@ function words(int $n): string {
 }
 $tot = (float)$o['total']; $hr = (int)floor($tot + 0.001); $kop = (int)round(($tot - $hr) * 100); $x = $hr % 100; $grn = $x > 10 && $x < 20 ? 'гривень' : ($hr % 10 === 1 ? 'гривня' : ($hr % 10 > 1 && $hr % 10 < 5 ? 'гривні' : 'гривень'));
 $sub = array_sum(array_map(fn($i) => $i['qty'] * $i['price'], $o['items']));
-$title = ($w ? 'Гарантійний талон' : 'Видаткова накладна') . " №{$o['num']}";
+$title = ($w ? 'Гарантійний талон' : 'Видаткова накладна') . ' №' . $S('num_prefix') . $o['num'];
 ?><!DOCTYPE html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title><?= $e($title) ?></title>
 <style>@page{size:A4;margin:14mm}body{font:14px/1.45 "Segoe UI",Arial,sans-serif;color:#000;background:#fff;max-width:760px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:18px 0 4px}p{margin:4px 0}table{border-collapse:collapse;width:100%;margin:14px 0}th,td{border:1px solid #555;padding:6px 8px;text-align:left;vertical-align:top}.r{text-align:right;white-space:nowrap}.sg{display:flex;gap:40px;margin-top:44px}.sg div{flex:1;border-top:1px solid #000;padding-top:5px}.pre{white-space:pre-line}button{font:inherit;padding:10px 18px;cursor:pointer}@media print{button{display:none}body{padding:0}}</style><script src="assets/print.js" defer></script></head><body>
 <button id="pr">Друкувати або зберегти в PDF</button>
-<p style="margin-top:16px"><b style="font-size:17px"><?= $e($S('company') ?: 'VM Parts') ?></b><br><?= $e(implode(', ', array_filter([$S('company_phone'), $S('company_address')]))) ?></p><?php if ($S('company_req')): ?><p class="pre"><?= $e($S('company_req')) ?></p><?php endif ?>
+<?php if ($S('logo') !== ''): ?><img src="p.php?logo=<?= $e(substr(md5($S('logo')), 0, 8)) ?>" alt="" style="max-width:150px;max-height:80px;display:block;margin-top:14px"><?php endif ?><p style="margin-top:16px"><b style="font-size:17px"><?= $e($S('company') ?: 'VM Parts') ?></b><br><?= $e(implode(', ', array_filter([$S('company_phone'), $S('company_email'), $S('company_address')]))) ?></p><?php if ($S('company_req')): ?><p class="pre"><?= $e($S('company_req')) ?></p><?php endif ?>
 <h1><?= $e($title) ?></h1><p>від <?= $e(date('d.m.Y', strtotime($w && $o['closed_at'] ? $o['closed_at'] : $o['created_at']))) ?></p>
 <p><b>Покупець:</b> <?= $e($o['client']['name'] ?? '') ?><?= !empty($o['client']['phone']) ? ', ' . $e($o['client']['phone']) : '' ?></p><?php if ($o['car']): ?><p><b>Авто:</b> <?= $e($o['car']) ?></p><?php endif ?>
 <table><thead><tr><th>№</th><th>Товар</th><th>Артикул</th><th class="r">К-сть</th><?php if (!$w): ?><th class="r">Ціна, ₴</th><th class="r">Сума, ₴</th><?php endif ?></tr></thead><tbody>

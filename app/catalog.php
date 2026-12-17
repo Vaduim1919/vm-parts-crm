@@ -50,7 +50,7 @@ final class Contacts {
         $per = !empty($f['all']) ? 100000 : 50; $off = (max(1, (int)($f['page'] ?? 1)) - 1) * $per;
         // борг клієнта — відправлене і не оплачене; борг постачальнику — приходи мінус наші оплати
         $sel = $sup
-            ? "COALESCE((SELECT SUM(r.total) FROM receipts r WHERE r.supplier_id=c.id),0) total, (SELECT COUNT(*) FROM receipts r WHERE r.supplier_id=c.id) orders, COALESCE((SELECT SUM(r.total) FROM receipts r WHERE r.supplier_id=c.id AND r.legacy=0),0)+COALESCE((SELECT SUM(m.amount) FROM money m WHERE m.contact_id=c.id AND m.kind='supplier' AND m.ext IS NULL),0) debt"
+            ? "COALESCE((SELECT SUM(r.total) FROM receipts r WHERE r.supplier_id=c.id),0) total, (SELECT COUNT(*) FROM receipts r WHERE r.supplier_id=c.id) orders, COALESCE(c.debt0,0)+COALESCE((SELECT SUM(r.total) FROM receipts r WHERE r.supplier_id=c.id AND r.legacy=0),0)+COALESCE((SELECT SUM(m.amount) FROM money m WHERE m.contact_id=c.id AND m.kind='supplier' AND m.ext IS NULL),0) debt"
             : "COALESCE((SELECT SUM(o.total) FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=c.id AND s.stage='done'),0) total, (SELECT COUNT(*) FROM orders o WHERE o.client_id=c.id) orders, COALESCE((SELECT SUM(o.total-o.paid) FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=c.id AND s.stage IN('ship','done')),0) debt";
         $sort = ['name' => 'c.name', 'orders' => 'orders', 'total' => 'total', 'debt' => 'debt'][$f['sort'] ?? ''] ?? 'c.id';
         $dir = ($f['dir'] ?? 'desc') === 'asc' ? 'ASC' : 'DESC';
@@ -65,19 +65,21 @@ final class Contacts {
         $c['active'] = Db::all("SELECT o.id,o.num FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=? AND o.legacy=0 AND s.stage IN('new','work') ORDER BY o.num DESC", [$id]);
         $c['needs'] = Db::all("SELECT i.id,i.product_id,i.name,i.sku,i.qty,i.cost,i.supplier_id,o.num FROM order_items i JOIN orders o ON o.id=i.order_id JOIN statuses s ON s.id=o.status_id WHERE o.client_id=? AND o.legacy=0 AND s.stage IN('new','work') AND i.buy IN('need','ordered') ORDER BY o.num DESC,i.sort", [$id]);
         if (!Auth::can('profit')) foreach ($c['needs'] as &$x) unset($x['cost']);
+        if (!Auth::can('profit')) unset($c['debt0'], $c['balance0']);
         $c += More::contact($c);
         $c['receipts'] = $c['is_supplier'] && Auth::can('stock') ? Db::all('SELECT id,num,invoice,total,created_at FROM receipts WHERE supplier_id=? ORDER BY id DESC LIMIT 100', [$id]) : [];
         return $c;
     }
     static function save(array $d): array {
         $r = [];
-        foreach (['name' => 190, 'phone2' => 40, 'email' => 120, 'city' => 120, 'address' => 255, 'car' => 190, 'source' => 40] as $k => $l) if (array_key_exists($k, $d)) $r[$k] = s($d[$k], $l);
+        foreach (['name' => 190, 'phone2' => 40, 'email' => 120, 'city' => 120, 'address' => 255, 'car' => 190, 'source' => 40, 'person' => 190] as $k => $l) if (array_key_exists($k, $d)) $r[$k] = s($d[$k], $l);
         if (array_key_exists('note', $d)) $r['note'] = s($d['note'], 5000);
         if (array_key_exists('phone', $d)) $r += ['phone' => phoneF($d['phone']), 'phone_n' => phoneN($d['phone'])];
         if (array_key_exists('flag', $d)) $r['flag'] = in_array($d['flag'], ['vip', 'risk'], true) ? $d['flag'] : '';
+        if (array_key_exists('debt0', $d) && Auth::can('profit')) $r['debt0'] = $d['debt0'] === null || s($d['debt0']) === '' ? null : n($d['debt0']);
         if (array_key_exists('discount', $d)) $r['discount'] = min(99, max(0, n($d['discount'])));
         foreach (['is_client', 'is_supplier'] as $k) if (array_key_exists($k, $d)) $r[$k] = $d[$k] ? 1 : 0;
-        if (($r['name'] ?? 'x') === '') throw new UserError('Вкажіть ім’я або назву');
+        if (($r['name'] ?? 'x') === '') throw new UserError('Вкажіть ім’я або назву компанії');
         $id = idOrNull($d['id'] ?? 0);
         if (($r['phone_n'] ?? '') !== '' && ($x = Db::one('SELECT id,name FROM contacts WHERE phone_n=? AND id<>? LIMIT 1', [$r['phone_n'], $id ?? 0]))) throw new UserError("Цей телефон уже має «{$x['name']}»");
         if ($id) Db::update('contacts', $id, $r); else $id = Db::insert('contacts', $r + ['created_at' => now()]);

@@ -24,12 +24,12 @@ final class RoMap {
 }
 
 final class RoFiles {
-    const ORDER = ['contacts', 'stock', 'receipts', 'orders', 'money'];
-    const NAME = ['contacts' => 'Контакти', 'stock' => 'Товари й залишки', 'receipts' => 'Приходи товару', 'orders' => 'Замовлення', 'money' => 'Платежі'];
+    const ORDER = ['contacts', 'stock', 'receipts', 'supreturns', 'orders', 'money'];
+    const NAME = ['contacts' => 'Контакти', 'stock' => 'Товари й залишки', 'receipts' => 'Приходи товару', 'supreturns' => 'Повернення постачальникам', 'orders' => 'Замовлення', 'money' => 'Платежі'];
     private static function path(string $id): string { if (!preg_match('/^[a-f0-9]{24}$/', $id) || !is_file($p = dataDir('tmp') . "/$id")) throw new UserError('Завантажте файл ще раз'); return $p; }
     private static function kind(array $h): ?string {
         $t = mb_strtolower(implode('|', $h)); $has = fn(string $re) => (bool)preg_match("~$re~u", $t);
-        return match (true) { $has('оприбуткування №|receipt №|posting') => 'receipts', $has('касир|cashier') && $has('сума|amount') => 'money', $has('повне ім.я|full name') && $has('телефон|phone') => 'contacts', $has('залишок|in stock|qty') && $has('артикул|sku') && $has('найменування|name') => 'stock', $has('статус|status') && $has('клієнт|client') => 'orders', default => null };
+        return match (true) { $has('повернення[^|]*№|№[^|]*повернення|supplier return|return №') && $has('постачальник|supplier') => 'supreturns', $has('оприбуткування №|receipt №|posting') => 'receipts', $has('касир|cashier') && $has('сума|amount') => 'money', $has('повне ім.я|full name') && $has('телефон|phone') => 'contacts', $has('залишок|in stock|qty') && $has('артикул|sku') && $has('найменування|name') => 'stock', $has('статус|status') && $has('клієнт|client') => 'orders', default => null };
     }
     static function upload(array $f): array {
         Auth::need('settings');
@@ -41,6 +41,7 @@ final class RoFiles {
         $out = ['id' => $id, 'file' => s($f['name']), 'kind' => $k, 'title' => self::NAME[$k ?? ''] ?? '', 'rows' => $n, 'note' => ''];
         if (!$k) $out['note'] = 'Не впізнаю цей файл. Перенесіть його через «Інша таблиця» нижче.';
         elseif (!$n) $out['note'] = $k === 'money' ? 'Файл порожній. У RO App перед експортом виберіть потрібну касу (Готівкова, Безготівкова) і період за весь час.' : 'У файлі немає рядків.';
+        elseif ($k === 'supreturns') $out['note'] = count(array_unique(array_column($r, 0))) - 1 . ' повернень';
         elseif ($k === 'receipts') $out['note'] = count(array_unique(array_column($r, 0))) - 1 . ' приходів';
         elseif ($k === 'money') $out['account'] = true;
         return $out;
@@ -110,7 +111,33 @@ final class RoFiles {
             Db::update('receipts', $id, ['total' => round($sum, 2)]); $total += $sum; $a++;
         }
         foreach ($cost as $pid => [$p, $sup, $cat]) Db::run("UPDATE products SET cost=IF(cost=0,?,cost), supplier_id=COALESCE(supplier_id,?), category=IF(category='',?,category) WHERE id=?", [$p, $sup, s($cat, 120), $pid]);
+        self::fixPays();
         return ['added' => $a, 'updated' => 0, 'skipped' => $s, 'info' => 'на суму ' . money(round($total, 2))];
+    }
+    /** Повернення постачальникам: ті самі приходи, але з мінусом; номер від'ємний, щоб не збігся з приходом. Залишки не змінює, бо вони перенесені вже після повернень. */
+    private static function supreturns(array $rows, callable $c): array {
+        $I = ['num' => $c('повернення[^|]*№|№[^|]*повернення|^№', 'return'), 'at' => $c('дата створення|^створено|^дата', 'created|date'), 'by' => $c('^створив|працівник', 'created by'), 'sup' => $c('^постачальник', '^supplier'), 'inv' => $c('накладна', 'invoice'), 'sku' => $c('^артикул', '^sku'), 'name' => $c('найменування|^назва|^товар', '^name|product'), 'qty' => $c('^кількість|^к-сть', 'qty|quantity'), 'price' => $c('^ціна|собіварт', 'price|cost'), 'sum' => $c('^[cс]ума', 'amount|total'), 'com' => $c('комент|причин|примітк', 'comment|reason')];
+        if ($I['num'] < 0 || $I['sup'] < 0) throw new UserError('У файлі повернень не знайдено номер або постачальника');
+        $by = []; foreach ($rows as $r) if (($n = (int)preg_replace('/\D/', '', $r[$I['num']] ?? '')) > 0) $by[$n][] = $r;
+        ksort($by); $a = $s = 0; $total = 0;
+        foreach ($by as $num => $rs) {
+            $g = fn(array $r, string $k) => $I[$k] >= 0 ? trim($r[$I[$k]] ?? '') : ''; $r = $rs[0];
+            if (Db::val('SELECT 1 FROM receipts WHERE num=?', [-$num])) { $s++; continue; }
+            $id = Db::insert('receipts', ['num' => -$num, 'supplier_id' => RoMap::supplier($g($r, 'sup')), 'invoice' => s($g($r, 'inv'), 60), 'note' => s($g($r, 'com')) ?: 'Повернення постачальнику', 'user_id' => RoMap::user($g($r, 'by')), 'legacy' => 1, 'created_at' => Sheet::date($g($r, 'at')) ?? now()]); $sum = 0;
+            foreach ($rs as $l) {
+                $q = abs(Prom::sum($g($l, 'qty'))) ?: 1; $p = abs(Prom::sum($g($l, 'price'))); $x = abs(Prom::sum($g($l, 'sum'))); if (!$p && $x) $p = round($x / $q, 2); $sum += $x ?: $q * $p; $sku = s($g($l, 'sku'), 80); $nm = s($g($l, 'name')) ?: $sku;
+                if ($nm !== '') Db::insert('receipt_items', ['receipt_id' => $id, 'product_id' => Products::ensure($sku, $nm, 0, $p), 'qty' => -$q, 'price' => $p]);
+            }
+            Db::update('receipts', $id, ['total' => -round($sum, 2)]); $total += $sum; $a++;
+        }
+        self::fixPays();
+        return ['added' => $a, 'updated' => 0, 'skipped' => $s, 'info' => 'на суму ' . money(round($total, 2))];
+    }
+    /** Виплати RO App тим, хто виявився постачальником, це оплата товару, а не витрата. */
+    static function fixPays(): void { Db::run("UPDATE money m JOIN contacts c ON c.id=m.contact_id AND c.is_supplier=1 AND c.is_client=0 SET m.kind='supplier' WHERE m.ext IS NOT NULL AND m.order_id IS NULL AND m.kind IN('expense','income')"); }
+    static function have(): array {
+        $v = fn(string $q) => (int)Db::val($q);
+        return ['contacts' => $v('SELECT COUNT(*) FROM contacts WHERE is_client=1'), 'suppliers' => $v('SELECT COUNT(*) FROM contacts WHERE is_supplier=1'), 'products' => $v('SELECT COUNT(*) FROM products'), 'receipts' => $v('SELECT COUNT(*) FROM receipts WHERE legacy=1 AND num>0'), 'returns' => $v('SELECT COUNT(*) FROM receipts WHERE legacy=1 AND num<0'), 'orders' => $v('SELECT COUNT(*) FROM orders WHERE legacy=1'), 'ttn' => $v("SELECT COUNT(*) FROM orders WHERE legacy=1 AND ttn<>''"), 'raw' => $v("SELECT COUNT(*) FROM ro_raw WHERE kind='orders'"), 'money' => $v('SELECT COUNT(*) FROM money WHERE ext IS NOT NULL'), 'suppays' => $v("SELECT COUNT(*) FROM money WHERE ext IS NOT NULL AND kind='supplier'")];
     }
     private static function orders(array $rows, callable $c): array {
         $map = []; foreach (['num' => ['№ замовлення|^замовлення$|номер', '^order'], 'date' => ['створено|дата створення|^дата', 'created'], 'status' => ['^статус', 'status'], 'client' => ['^клієнт', '^client'], 'phone' => ['телефон', 'phone'], 'item' => ['товар|послуг|найменув', 'product'], 'sku' => ['артикул', 'sku'], 'qty' => ['кільк', 'qty'], 'price' => ['^ціна', '^price'], 'total' => ['сума|всього|вартість|разом', 'total|amount'], 'paid' => ['оплачено|сплачено', 'paid'], 'cost' => ['собіварт|витрат', 'cost'], 'profit' => ['прибут', 'profit'], 'source' => ['utm source|джерело', 'utm source'], 'manager' => ['менеджер|^створив', 'manager'], 'address' => ['адрес', 'address'], 'note' => ['примітк|нотат|коментар', 'note']] as $k => $re) if (($i = $c(...$re)) >= 0) $map[$k] = $i;
@@ -244,7 +271,7 @@ final class RoApi {
         $a = Prom::sum(self::pick($t, 'amount', 'value', 'sum', 'direct_amount') ?? 0); $dir = mb_strtolower(self::txt(self::pick($t, 'direction', 'type', 'category.direction', 'cashflow_item.type', 'cashflow_category.direction') ?? ''));
         if ($a > 0 && preg_match('/expens|outcome|outgo|витрат|^out/', $dir)) $a = -$a;
         $doc = self::pick($t, 'related_document', 'document', 'rel_obj', 'object') ?? []; $type = mb_strtolower(self::txt(is_array($doc) ? ($doc['type'] ?? '') : ''));
-        return ['amount' => $a, 'at' => self::at(self::pick($t, 'created_at', 'custom_created_at', 'created')), 'cat' => self::txt(self::pick($t, 'category', 'cashflow_category', 'cashflow_item', 'category_id') ?? ''), 'note' => self::txt(self::pick($t, 'description', 'comment') ?? ''), 'client' => (int)(is_array($c = self::pick($t, 'client', 'counterparty', 'client_id')) ? ($c['id'] ?? 0) : $c), 'order' => (int)(self::pick($t, 'order_id', 'order.id') ?? (is_array($doc) && ($type === '' || str_contains($type, 'order')) ? ($doc['id'] ?? 0) : 0)), 'by' => self::txt(self::pick($t, 'created_by', 'employee', 'cashier') ?? ''), 'transfer' => (bool)preg_match('/transfer|переміщ|переказ/iu', $dir . ' ' . self::txt(self::pick($t, 'category', 'cashflow_item') ?? ''))];
+        return ['amount' => $a, 'at' => self::at(self::pick($t, 'created_at', 'custom_created_at', 'created')), 'cat' => self::txt(self::pick($t, 'category', 'cashflow_category', 'cashflow_item', 'category_id') ?? ''), 'note' => self::txt(self::pick($t, 'description', 'comment') ?? ''), 'client' => (int)(is_array($c = self::pick($t, 'client', 'counterparty', 'supplier', 'contact', 'organization', 'company', 'person', 'contractor', 'payer', 'recipient', 'client_id', 'supplier_id', 'contact_id', 'organization_id', 'person_id', 'counterparty_id')) ? ($c['id'] ?? 0) : $c), 'order' => (int)(self::pick($t, 'order_id', 'order.id') ?? (is_array($doc) && ($type === '' || str_contains($type, 'order')) ? ($doc['id'] ?? 0) : 0)), 'by' => self::txt(self::pick($t, 'created_by', 'employee', 'cashier') ?? ''), 'transfer' => (bool)preg_match('/transfer|переміщ|переказ/iu', $dir . ' ' . self::txt(self::pick($t, 'category', 'cashflow_item') ?? ''))];
     }
     /** Закрите перенесене замовлення вважаємо оплаченим, навіть якщо оплату в RO App не прив'язали. */
     static function settle(int $id): void {
@@ -297,6 +324,7 @@ final class RoApi {
                 $v = ['account_id' => $acc[$pa], 'amount' => $t['amount'], 'kind' => $kind, 'category' => s($cn ?: 'RO App', 80), 'order_id' => $o, 'contact_id' => $cl, 'note' => s($t['note']), 'user_id' => RoMap::user($t['by']), 'created_at' => $t['at'] ?? now()]; $ext = "ro:$pa:$tid";
                 if ($x = Db::val('SELECT id FROM money WHERE ext=?', [$ext])) Db::update('money', (int)$x, $v); else { Db::insert('money', $v + ['ext' => $ext]); $n['money']++; }
             }
+            RoFiles::fixPays();
             foreach (self::all('orders') as $rid => [$raw]) if (isset($oid[$rid]) && Db::val('SELECT ver FROM orders WHERE id=?', [$oid[$rid]]) == 1) self::settle($oid[$rid]);
             foreach (self::all('leads') as $lid => [$l]) {
                 $tag = "ro:$lid"; if (Db::val('SELECT 1 FROM leads WHERE ext=?', [$tag])) continue;
@@ -306,16 +334,29 @@ final class RoApi {
             }
             return $n + ['lost' => $lost];
         });
-        Set::put('ro_applied', now());
+        $r['ttn'] = self::ttns();
+        if (!Set::get('ro_applied')) Set::put('ro_applied', now());
         return $r + self::verify();
     }
     private static function phone(array $p): string { $x = self::pick($p, 'phones', 'phone', 'phone_numbers'); if (is_array($x)) { $x = $x[0] ?? reset($x); if (is_array($x)) $x = self::pick($x, 'phone', 'number', 'value'); } return (string)($x ?? ''); }
     private static function contact(int $rid, array $p, bool $org): int {
         $name = s(trim(preg_replace('/\s+/u', ' ', (string)(self::pick($p, 'name', 'full_name') ?? trim(($p['first_name'] ?? '') . ' ' . ($p['last_name'] ?? ''))))), 190); $raw = self::phone($p); $ph = phoneN($raw); $sup = !empty($p['supplier']) || !empty($p['is_supplier']);
         $x = Db::one('SELECT * FROM contacts WHERE ext=?', ["ro:$rid"]) ?? ($ph !== '' ? Db::one('SELECT * FROM contacts WHERE phone_n=? LIMIT 1', [$ph]) : null) ?? ($org || $ph === '' ? Db::one('SELECT * FROM contacts WHERE name=? ORDER BY is_supplier DESC LIMIT 1', [$name]) : null);
-        $v = ['address' => s(self::txt(self::pick($p, 'address') ?? '')), 'email' => s(self::txt(self::pick($p, 'email') ?? ''), 120), 'note' => s(self::txt(self::pick($p, 'notes') ?? ''), 5000), 'source' => s(self::txt(self::pick($p, 'ad_campaign', 'marketing_source') ?? ''), 40), 'phone' => $ph ? phoneF($raw) : '', 'phone_n' => $ph];
+        $v = ['address' => s(self::txt(self::pick($p, 'address') ?? '')), 'email' => s(self::txt(self::pick($p, 'email') ?? ''), 120), 'note' => s(self::txt(self::pick($p, 'notes') ?? ''), 5000), 'source' => s(self::txt(self::pick($p, 'ad_campaign', 'marketing_source') ?? ''), 40), 'phone' => $ph ? phoneF($raw) : '', 'phone_n' => $ph, 'person' => $org ? s(self::txt(self::pick($p, 'contact_person', 'contact_name', 'main_contact', 'person', 'contacts.0') ?? ''), 190) : ''];
+        $bal = self::pick($p, 'balance', 'current_balance', 'account_balance'); if (is_numeric($bal)) { if ($x && $x['balance0'] === null) $v['balance0'] = (float)$bal; elseif (!$x) $v['balance0'] = (float)$bal; if ($sup && (!$x || $x['debt0'] === null)) $v['debt0'] = -(float)$bal; }
         if ($x) { $u = array_filter($v, fn($q, $k) => $q !== '' && (string)$x[$k] === '', ARRAY_FILTER_USE_BOTH) + ['ext' => "ro:$rid"]; if ($sup) $u['is_supplier'] = 1; Db::update('contacts', $x['id'], $u); return (int)$x['id']; }
         return Db::insert('contacts', $v + ['name' => $name ?: (phoneF($ph) ?: 'Без імені'), 'is_client' => $sup && $org ? 0 : 1, 'is_supplier' => $sup ? 1 : 0, 'ext' => "ro:$rid", 'created_at' => self::at(self::pick($p, 'created_at')) ?? now()]);
+    }
+    /** ТТН у RO App пишуть куди завгодно: у відправлення, коментар, окреме поле. Шукаємо сам номер у всіх даних замовлення. */
+    static function ttns(): int {
+        $n = 0;
+        foreach (Db::all("SELECT o.id,o.ext_id FROM orders o WHERE o.ext_cab='ro' AND o.ttn=''") as $o) {
+            $j = implode(' ', Db::col("SELECT json FROM ro_raw WHERE ext_id=? AND kind IN('orders','items')", [$o['ext_id']])); $j = preg_replace('/(?<!\d)((?:20[4-9]\d|59\d\d))[ \x{a0}](\d{4})[ \x{a0}](\d{4})[ \x{a0}](\d{2})(?!\d)/u', '$1$2$3$4', $j) ?? $j;
+            if (!preg_match_all(NP::TTN, $j, $m)) continue;
+            $t = end($m[0]); if (Db::val('SELECT 1 FROM orders WHERE ttn=? LIMIT 1', [$t])) continue;
+            Db::update('orders', (int)$o['id'], ['ttn' => $t, 'ship' => 'np']); $n++;
+        }
+        return $n;
     }
     /** Звірка: скільки було в RO App і скільки стало в CRM. */
     static function verify(): array {

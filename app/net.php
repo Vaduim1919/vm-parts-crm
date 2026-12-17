@@ -71,7 +71,7 @@ final class NP {
         return match (true) { in_array($c, [4, 41, 5, 6, 101, 104, 112, 12], true) => 'sent', in_array($c, [7, 8], true) => 'arrived', in_array($c, [9, 10, 11, 106], true) => 'taken', in_array($c, [102, 103, 105, 108], true) => 'returning', default => null };
     }
     static function track(array $ids = []): array {
-        $rows = Db::all("SELECT o.id,o.ttn,o.total,o.paid,o.track_code,s.code,c.phone_n FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=o.client_id WHERE o.ship='np' AND o.ttn<>'' AND s.code IN('pack','sent','arrived','returning')" . ($ids ? ' AND o.id IN(' . Db::in($ids) . ')' : '') . ' ORDER BY o.track_at LIMIT 1000', $ids);
+        $rows = Db::all("SELECT o.id,o.num,o.ttn,o.total,o.paid,o.pay,o.legacy,o.track_code,s.code,c.phone_n,c.name client FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=o.client_id WHERE o.ship='np' AND o.ttn<>'' AND (s.code IN('pack','sent','arrived','returning') OR (s.code='taken' AND o.paid<o.total AND o.status_at>'" . date('Y-m-d', time() - 60 * 86400) . "'))" . ($ids ? ' AND o.id IN(' . Db::in($ids) . ')' : '') . ' ORDER BY o.track_at LIMIT 1000', $ids);
         $n = 0;
         foreach (array_chunk($rows, 100) as $part) {
             $by = array_column($part, null, 'ttn');
@@ -82,12 +82,58 @@ final class NP {
                 if (in_array($code, [7, 8], true) && ($x = strtotime((string)($t['ActualDeliveryDate'] ?? ''))) && $x > 0) $u['arrived_at'] = date('Y-m-d H:i:s', $x);
                 Db::update('orders', $o['id'], $u);
                 $to = self::target($code);
-                if ($to === 'taken' && $o['paid'] + 0.01 >= $o['total']) $to = 'done';
+                if ($to === 'taken') { $to = self::received($o, $t, $code); if ($o['code'] === 'taken' && $to === 'done') { Orders::setStatus((int)$o['id'], (int)Orders::byCode('done')['id'], 'Нова Пошта'); if ($o['legacy']) RoApi::settle((int)$o['id']); $n++; continue; } }
                 $rank = ['pack' => 0, 'sent' => 1, 'arrived' => 2, 'taken' => 3, 'returning' => 3, 'done' => 4];
-                if ($to && $to !== $o['code'] && $o['code'] !== 'returning' && $rank[$to] > $rank[$o['code']]) { Orders::setStatus((int)$o['id'], (int)Orders::byCode($to)['id'], 'Нова Пошта'); $n++; }
+                if ($to && $to !== $o['code'] && $o['code'] !== 'returning' && $rank[$to] > $rank[$o['code']]) { Orders::setStatus((int)$o['id'], (int)Orders::byCode($to)['id'], 'Нова Пошта'); if ($to === 'done' && $o['legacy']) RoApi::settle((int)$o['id']); $n++; }
             }
         }
         return ['checked' => count($rows), 'moved' => $n];
+    }
+    const TTN = '/(?<!\d)(?:20[4-9]\d|59\d\d)\d{10}(?!\d)/';
+    /** Підтягує ТТН з кабінету Нової Пошти до замовлень: за телефоном отримувача й датою. */
+    static function link(array $d): array {
+        Auth::need('settings'); @set_time_limit(600); $m = min(24, max(1, (int)($d['months'] ?? 12))); $docs = [];
+        for ($i = 0; $i < $m; $i++) {
+            $a = strtotime(date('Y-m-01') . " -$i month"); $b = min(time() + 86400, strtotime(date('Y-m-t', $a)));
+            for ($p = 1; $p <= 40; $p++) {
+                $L = self::call('InternetDocument', 'getDocumentList', ['DateTimeFrom' => date('d.m.Y', $a), 'DateTimeTo' => date('d.m.Y', $b), 'Page' => (string)$p, 'GetFullList' => '0']); $new = 0;
+                foreach ($L as $x) {
+                    $n = (string)($x['IntDocNumber'] ?? ''); if ($n === '' || isset($docs[$n])) continue; $new++; $ph = '';
+                    foreach ($x as $k => $v) if (is_scalar($v) && preg_match('/recipient.*phone/i', $k) && strlen(phoneN($v)) === 12) { $ph = phoneN($v); break; }
+                    $docs[$n] = ['n' => $n, 'ref' => (string)($x['Ref'] ?? ''), 'phone' => $ph, 'at' => strtotime((string)(($x['CreateTime'] ?? '') ?: ($x['DateTime'] ?? ''))) ?: $a, 'sum' => (float)($x['Cost'] ?? 0)];
+                }
+                if (!$new) break; usleep(150000);
+            }
+        }
+        uasort($docs, fn($a, $b) => $a['at'] <=> $b['at']); $n = $was = 0; $no = [];
+        Db::tx(function () use ($docs, &$n, &$was, &$no) {
+            foreach ($docs as $x) {
+                if (Db::val('SELECT 1 FROM orders WHERE ttn=? LIMIT 1', [$x['n']])) { $was++; continue; }
+                $o = $x['phone'] === '' ? null : Db::one("SELECT o.id,o.total FROM orders o JOIN contacts c ON c.id=o.client_id WHERE (c.phone_n=? OR c.phone2=?) AND o.ttn='' AND o.ship IN('np','other') AND o.created_at<=? AND o.created_at>=? ORDER BY ABS(o.total-?)<1 DESC, o.created_at DESC LIMIT 1", [$x['phone'], phoneF($x['phone']), date('Y-m-d 23:59:59', $x['at']), date('Y-m-d 00:00:00', $x['at'] - 45 * 86400), $x['sum']]);
+                if (!$o) { $no[] = $x['n']; continue; }
+                Db::update('orders', (int)$o['id'], ['ttn' => $x['n'], 'ttn_ref' => '', 'ship' => 'np']); Db::run('UPDATE orders SET ver=ver+1 WHERE id=? AND legacy=0', [$o['id']]); Orders::log((int)$o['id'], "ТТН {$x['n']} знайдено в Новій Пошті"); $n++;
+            }
+        });
+        return ['found' => count($docs), 'linked' => $n, 'was' => $was, 'left' => count($no), 'sample' => array_slice(array_reverse($no), 0, 50)];
+    }
+    /** Клієнт забрав посилку: зараховує накладений платіж у вибрану касу. Повертає, у який статус перевести замовлення. */
+    private static function received(array $o, array $t, int $code): string {
+        $left = round($o['total'] - $o['paid'], 2); if ($left <= 0.01) return 'done';
+        $at = null; foreach (['RecipientDateTime', 'ActualDeliveryDate'] as $k) if (($x = strtotime((string)($t[$k] ?? ''))) && $x > 946684800) { $at = $x; break; }
+        if ($o['legacy']) { // гроші за посилки, забрані ще до переходу, вже враховані в касах RO App
+            $cut = strtotime((string)Set::get('ro_applied', '')) ?: time();
+            if (!$at || $at < $cut - 3 * 86400) return 'done';
+            if ($at < $cut) return 'taken';
+        }
+        if (Db::val("SELECT 1 FROM money WHERE order_id=? AND kind='order' AND amount>0 AND note=? LIMIT 1", [$o['id'], "Нова Пошта, ТТН {$o['ttn']}"])) return 'taken'; // переказ за цією ТТН уже зараховано
+        $mode = Set::get('np_pay', 'taken'); if ($mode === 'off' || ($mode === 'paid' && $code !== 11)) return 'taken';
+        $has = array_key_exists('RedeliverySum', $t) || array_key_exists('AfterpaymentOnGoodsCost', $t); $cod = max((float)($t['RedeliverySum'] ?? 0), (float)($t['AfterpaymentOnGoodsCost'] ?? 0));
+        if ($has ? $cod <= 0 : $o['pay'] !== 'cod') return 'taken'; // без накладеного платежу гроші підтверджує людина
+        $sum = $has ? min($left, $cod) : $left;
+        $acc = (int)Set::get('np_acc', 0); if (!$acc || !Db::val('SELECT 1 FROM accounts WHERE id=? AND active=1', [$acc])) $acc = (int)Db::val("SELECT id FROM accounts WHERE active=1 ORDER BY kind='bank' DESC,sort,id LIMIT 1");
+        Orders::pay(['id' => (int)$o['id'], 'amount' => $sum, 'account_id' => $acc, 'note' => "Нова Пошта, ТТН {$o['ttn']}"]);
+        if (Set::get('tg_paid', '1') === '1') TG::send("💰 Посилку забрали, зараховано " . money($sum) . "\nЗамовлення №{$o['num']}, {$o['client']}");
+        return $sum + 0.01 >= $left ? 'done' : 'taken';
     }
 }
 

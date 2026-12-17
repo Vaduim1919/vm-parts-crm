@@ -48,7 +48,7 @@ function RecvWin({o, close, done}) {
     ${can('money') && ls.length > 0 && html`<div class="row"><${Chk} v=${pd} on=${sp}>Одразу оплачено постачальнику<//>${pd && html`<${Sel} v=${acc} on=${sa} o=${B.accounts} style="width:auto" />`}</div>`}<//>`;
 }
 function ShipWin({o, close, done}) {
-  const np = o.ship === 'np' && B.np, w = (o.client?.name || '').trim().split(/\s+/);
+  const np = o.ship === 'np' && B.np, w = splitN(o.client?.name);
   const [m, sm] = useState(np ? 'new' : 'num'), [ttn, st_] = useState('');
   const [d, sd] = useState({first: w[0] || '', last: w[1] || '', phone: o.client?.phone || '', weight: B.npd.weight || 1, len: 30, wid: 20, hei: 10, cost: o.total, cod: o.pay === 'cod' ? left(o) : 0, payer: B.npd.payer || 'Recipient', descr: B.npd.descr, city: o.ship_city, city_ref: o.ship_city_ref, wh: o.ship_wh, wh_ref: o.ship_wh_ref, postomat: /поштомат/i.test(o.ship_wh)});
   const s = v => sd(x => ({...x, ...v}));
@@ -88,7 +88,7 @@ function RetWin({o, close}) {
 }
 function LinkWin({id, close}) {
   const [u, su] = useState(''); useEffect(() => { pubUrl(id).then(su, e => { fail(e); close(); }); }, []);
-  return html`<${Dlg} title="Посилання для клієнта" close=${close} foot=${html`<${Btn} cls="bad" on=${async () => { if (!await ask('Вимкнути посилання? Клієнт більше не зможе його відкрити.', 'Вимкнути')) return; await api('orders.link', {id, off: 1}); say('Посилання вимкнено'); changed(); close(); }}>Вимкнути<//><a class="b" target="_blank" rel="noopener" href=${u}>Відкрити</a><${Btn} cls="p" disabled=${!u} on=${async () => { await copyT(u); say('Посилання скопійовано'); changed(); close(); }}>Скопіювати<//>`}><input readonly aria-label="Посилання" value=${u} onFocus=${e => e.target.select()} /><p class="mut">Клієнт без входу побачить статус, товари, суму, доставку й ТТН. Закупівельних цін, приміток і свого телефону там не буде.</p><//>`;
+  return html`<${Dlg} title="Посилання для клієнта" close=${close} foot=${html`<${Btn} cls="bad" on=${async () => { if (!await ask('Вимкнути посилання? Клієнт більше не зможе його відкрити.', 'Вимкнути')) return; await api('orders.link', {id, off: 1}); say('Посилання вимкнено'); changed(); close(); }}>Вимкнути<//><a class="b" target="_blank" rel="noopener" href=${u}>Відкрити</a><${Btn} cls="p" disabled=${!u} on=${async () => { await copyT(u); say('Посилання скопійовано'); changed(); close(); }}>Скопіювати<//>`}><input readonly aria-label="Посилання" value=${u} onFocus=${e => e.target.select()} /><p class="mut">Клієнт без входу побачить своє замовлення: товари, суму, статус, доставку й ТТН. Закупівельних цін і приміток там немає. Посилання містить ім’я й телефон клієнта, тому надсилайте його лише йому.</p><//>`;
 }
 function MsgWin({o: o0, close}) {
   const [url, su] = useState(''), o = {...o0, url}, need = t => /\{\s*посилання\s*\}/i.test(t || '');
@@ -180,7 +180,7 @@ function ClientBox({o, cl, set}) {
   const pick = x => set({client: {...c, ...x}, car: o.car || x.car || '', ...(!o.ship_city && x.city ? {ship_city: x.city, ship_wh: x.address, ship_city_ref: x.ship_city_ref || '', ship_wh_ref: x.ship_wh_ref || ''} : {})});
   const sg = {load: q => api('contacts.suggest', {q}), pick, item: x => html`<span>${x.name}</span><span class="mut sm nwr">${pl(x.orders, 'замовлення', 'замовлення', 'замовлень')}</span><span class="mut sm">${x.phone}</span><span class="mut sm">${x.city}</span>`};
   return html`<section class="sec"><div class="row"><h2>Клієнт</h2><span class="sp"></span>${!!c.id && c.phone && html`<a class="b s" href=${tel(c.phone)}>Подзвонити</a>`}</div>
-    <div class="ff"><${F} l="Телефон"><${Sug} v=${c.phone} on=${v => cl({phone: v, ...(o.id ? {} : {id: 0})})} min=${3} inputmode="tel" autofocus=${!o.id} ...${sg} /><//><${F} l="Ім’я та прізвище"><${Sug} v=${c.name} on=${v => cl({name: v})} ...${sg} /><//></div>
+    <${F} l="Телефон"><${Sug} v=${c.phone} on=${v => cl({phone: v, ...(o.id ? {} : {id: 0})})} min=${3} inputmode="tel" autofocus=${!o.id} ...${sg} /><//><div class="ff"><${NameF} v=${c.name} on=${v => cl({name: v})} sg=${sg} /></div>
     ${c.flag === 'risk' && html`<div class="warn"><b>Ненадійний клієнт.</b> Відправляйте лише за передоплатою.</div>`}${c.flag === 'vip' && html`<div><span class="tag g">Постійний клієнт</span></div>`}
     ${c.orders > 0 && html`<div class="row sm"><a href=${'#c' + c.id}>${pl(c.orders, 'замовлення', 'замовлення', 'замовлень')}${c.spent ? ' на ' + fm(c.spent) : ''}</a>${c.refused > 0 && html`<span class="tag w">Відмов: ${c.refused}</span>`}</div>`}
     <${F} l="Авто (марка, модель, рік, VIN)"><${Inp} v=${o.car} on=${v => set({car: v})} /><//></section>`;

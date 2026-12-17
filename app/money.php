@@ -108,17 +108,18 @@ final class Leads {
 
 final class Admin {
     const SECRET = ['np_key', 'tg_token'];
-    const OPEN = ['company', 'company_phone', 'company_address', 'company_req', 'warranty', 'sources', 'stuck_days', 'order_start', 'expense_cats', 'ret_reasons', 'gh_repo',
-        'np_key', 'np_sender', 'np_contact', 'np_phone', 'np_city', 'np_city_ref', 'np_wh', 'np_wh_ref', 'np_payer', 'np_cod', 'np_descr', 'np_weight',
+    const OPEN = ['company', 'company_phone', 'company_address', 'company_req', 'company_email', 'num_prefix', 'pub_client', 'warranty', 'sources', 'stuck_days', 'order_start', 'expense_cats', 'ret_reasons', 'gh_repo',
+        'np_key', 'np_sender', 'np_contact', 'np_phone', 'np_city', 'np_city_ref', 'np_wh', 'np_wh_ref', 'np_payer', 'np_cod', 'np_descr', 'np_weight', 'np_pay', 'np_acc', 'tg_paid',
         'tg_token', 'tg_chat', 'tg_orders', 'tg_daily', 'prom_ack', 'prom_ttn'];
     static function settings(): array {
         Auth::need('settings');
         $a = Set::all(); $o = [];
         foreach (self::OPEN as $k) $o[$k] = in_array($k, self::SECRET, true) ? (!empty($a[$k]) ? '••••' . substr($a[$k], -4) : '') : ($a[$k] ?? '');
         $o['prom'] = array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name'], 'on' => $c['on'], 'token' => $c['token'] ? '••••' . substr($c['token'], -4) : '', 'last' => $c['last'] ?? '', 'error' => $c['error'] ?? ''], $a['prom'] ?? []);
+        $o['logo'] = (string)Set::get('logo', '') !== '' ? substr(md5((string)Set::get('logo')), 0, 8) : '';
         $o['msgs'] = Msg::all(); $o['markup'] = Set::get('markup') ?: [];
         return ['settings' => $o, 'users' => Db::all('SELECT id,name,login,role,perms,active,seen_at,pay_pct,pay_fix,pay_base FROM users ORDER BY active DESC,id'), 'statuses' => array_values(Orders::statuses()), 'accounts' => Money::accounts(),
-            'backups' => Backup::list(), 'update' => Update::info(), 'ro' => RoApi::state(), 'cron' => Set::get('cron_last', ''), 'version' => CRM_VERSION, 'php' => PHP_VERSION, 'cron_cmd' => '* * * * * ' . (is_executable(PHP_BINDIR . '/php') ? PHP_BINDIR . '/php' : 'php') . ' ' . dirname(__DIR__) . '/cron.php'];
+            'backups' => Backup::list(), 'update' => Update::info(), 'ro' => RoApi::state(), 'have' => RoFiles::have(), 'cron' => Set::get('cron_last', ''), 'version' => CRM_VERSION, 'php' => PHP_VERSION, 'cron_cmd' => '* * * * * ' . (is_executable(PHP_BINDIR . '/php') ? PHP_BINDIR . '/php' : 'php') . ' ' . dirname(__DIR__) . '/cron.php'];
     }
     static function save(array $d): array {
         Auth::need('settings');

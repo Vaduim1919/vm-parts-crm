@@ -55,7 +55,7 @@ try {
         'update.check' => $P('settings', fn() => [Update::check(), 'ok' => true]), 'update.apply' => fn() => Update::apply(), 'update.back' => fn() => Update::back(),
         'import.run' => fn() => Import::run($d), 'import.upload' => fn() => Import::upload($_FILES['file'] ?? [], (string)($d['kind'] ?? '')),
         'backup.make' => $P('settings', fn() => ['name' => Backup::make(), 'list' => Backup::list()]),
-        'np.cities' => fn() => NP::cities(s($d['q'] ?? '', 60)), 'np.warehouses' => fn() => NP::warehouses(s($d['city'] ?? '', 40), s($d['q'] ?? '', 60)), 'np.senders' => fn() => NP::senders(), 'np.create' => fn() => NP::create($d), 'np.cancel' => fn() => NP::cancel($id), 'np.track' => fn() => NP::track($id ? [$id] : []),
+        'np.cities' => fn() => NP::cities(s($d['q'] ?? '', 60)), 'np.warehouses' => fn() => NP::warehouses(s($d['city'] ?? '', 40), s($d['q'] ?? '', 60)), 'np.senders' => fn() => NP::senders(), 'np.create' => fn() => NP::create($d), 'np.cancel' => fn() => NP::cancel($id), 'np.link' => fn() => NP::link($d), 'ro.ttn' => $P('settings', fn() => ['n' => RoApi::ttns()]), 'np.track' => fn() => NP::track($id ? [$id] : []),
         'prom.sync' => function () { if (!Prom::cabs()) throw new UserError('Додайте кабінет Prom у налаштуваннях'); if (!Db::val("SELECT GET_LOCK('vmcrm_prom',5)")) throw new UserError('Синхронізація вже йде'); $r = Prom::sync(); Db::val("SELECT RELEASE_LOCK('vmcrm_prom')"); return $r; },
         'tg.test' => $P('settings', function () { TG::send('✅ ' . CRM_NAME . ' підключено', true); return ['ok' => true]; }), 'tg.chat' => fn() => TG::findChat(),
         'files.upload' => function () use ($id) {
@@ -67,6 +67,13 @@ try {
             if (!move_uploaded_file($f['tmp_name'], dataDir('files') . "/$p")) throw new UserError('Не вдалося зберегти файл');
             Db::insert('files', ['order_id' => $id, 'name' => s($f['name'], 190), 'path' => $p, 'mime' => $m, 'size' => $f['size'], 'user_id' => Auth::id(), 'created_at' => now()]);
             return ['id' => $id]; },
+        'logo.upload' => $P('settings', function () {
+            $f = $_FILES['file'] ?? null; if (!$f || $f['error'] !== 0) throw new UserError('Файл не завантажився, спробуйте менший');
+            $x = ['image/png' => 'png', 'image/jpeg' => 'jpg', 'image/webp' => 'webp'][(new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name'])] ?? throw new UserError('Потрібна картинка PNG, JPG або WEBP');
+            if ($f['size'] > 2e6) throw new UserError('Логотип завеликий, потрібно до 2 МБ');
+            $n = 'logo-' . bin2hex(random_bytes(6)) . ".$x"; if (!move_uploaded_file($f['tmp_name'], dataDir('files') . "/$n")) throw new UserError('Не вдалося зберегти файл');
+            if ($old = (string)Set::get('logo', '')) @unlink(dataDir('files') . '/' . basename($old)); Set::put('logo', $n); return ['ok' => true]; }),
+        'logo.delete' => $P('settings', function () { if ($old = (string)Set::get('logo', '')) @unlink(dataDir('files') . '/' . basename($old)); Set::put('logo', ''); return ['ok' => true]; }),
         'files.delete' => function () use ($id) { $f = Db::one('SELECT * FROM files WHERE id=?', [$id]) ?? throw new UserError('Файл не знайдено'); @unlink(dataDir('files') . '/' . $f['path']); Db::run('DELETE FROM files WHERE id=?', [$id]); return ['id' => (int)$f['order_id']]; },
         'file' => function () use ($id) { $f = Db::one('SELECT * FROM files WHERE id=?', [$id]) ?? throw new UserError('Файл не знайдено'); header('Content-Type: ' . $f['mime']); header('X-Content-Type-Options: nosniff'); header('Content-Security-Policy: sandbox'); header('Content-Disposition: inline; filename*=UTF-8\'\'' . rawurlencode($f['name'])); readfile(dataDir('files') . '/' . $f['path']); exit; },
         'label' => function () use ($id) { NP::label($id); exit; },

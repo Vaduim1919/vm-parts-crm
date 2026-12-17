@@ -135,6 +135,15 @@ function Filters({defs, f, set, open = innerWidth > 860}) {
   const [o, so] = useState(open), n = defs.filter(d => isOn(d, f)).length, sh = o ? defs : defs.filter(d => isOn(d, f));
   return html`<button type="button" class="b s" aria-expanded=${o} onClick=${() => so(!o)}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 4h12M4.5 8h7M6.5 12h3" /></svg>Фільтри${n ? ` (${n})` : ''}</button>${sh.map(d => html`<${Filt} key=${d.k} d=${d} f=${f} set=${set} />`)}${n > 0 && html`<button type="button" class="b s q" onClick=${() => set(clearF(defs))}>Скинути все</button>`}`;
 }
+/** Ім'я зберігається одним рядком «Ім'я Прізвище», а вводиться двома полями. */
+const splitN = v => { const w = String(v || '').trim().split(/\s+/).filter(Boolean); return w.length > 1 ? [w.slice(0, -1).join(' '), w[w.length - 1]] : [w[0] || '', '']; };
+const joinN = (a, b) => [a.trim(), b.trim()].filter(Boolean).join(' ');
+function NameF({v, on, sg}) {
+  const [p, sp] = useState(() => splitN(v)), cur = joinN(...p) === String(v || '').trim().replace(/\s+/g, ' ') ? p : splitN(v);
+  const set = (i, x) => { const n = [...cur]; n[i] = x; sp(n); on(joinN(...n)); };
+  const I = (i, x) => sg ? html`<${Sug} v=${cur[i]} on=${t => set(i, t)} ...${sg} ...${x} />` : html`<${Inp} v=${cur[i]} on=${t => set(i, t)} ...${x} />`;
+  return html`<${F} l="Ім’я">${I(0, {autocomplete: 'off'})}<//><${F} l="Прізвище">${I(1, {autocomplete: 'off'})}<//>`;
+}
 const go = h => { location.hash = h; };
 const defAcc = pay => (B.accounts.find(a => a.kind === ({cash: 'cash', card: 'card'}[pay] || 'bank')) || B.accounts[0])?.id;
 const reboot = async () => { Object.assign(B, await api('boot')); bus.dispatchEvent(new Event('boot')); };
