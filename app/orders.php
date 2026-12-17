@@ -307,7 +307,7 @@ final class Orders {
             foreach (Db::all("SELECT product_id, SUM(qty) qty FROM stock_moves WHERE order_id=? AND kind='order' GROUP BY product_id", [$id]) as $r) if ($r['qty'] != 0) Products::move((int)$r['product_id'], -$r['qty'], 'fix', ['note' => "Видалено замовлення №{$o['num']}"]);
             Db::run('UPDATE stock_moves SET order_id=NULL WHERE order_id=?', [$id]);
             foreach (Db::all('SELECT path FROM files WHERE order_id=?', [$id]) as $f) @unlink(dataDir('files') . '/' . $f['path']);
-            foreach (['files', 'events', 'order_items', 'tasks'] as $t) Db::run("DELETE FROM $t WHERE order_id=?", [$id]);
+            foreach (['files', 'events', 'order_items', 'tasks', 'returns'] as $t) Db::run("DELETE FROM $t WHERE order_id=?", [$id]);
             Db::run('UPDATE leads SET order_id=NULL WHERE order_id=?', [$id]);
             Db::run('DELETE FROM orders WHERE id=?', [$id]);
         });

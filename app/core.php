@@ -1,7 +1,7 @@
 <?php
 // Основа: база, налаштування, сесія, відповіді.
 declare(strict_types=1);
-const CRM_VERSION = '1.4.0';
+const CRM_VERSION = '1.5.0';
 const CRM_NAME = 'VM Parts CRM';
 mb_internal_encoding('UTF-8');
 date_default_timezone_set(in_array('Europe/Kyiv', DateTimeZone::listIdentifiers(), true) ? 'Europe/Kyiv' : 'Europe/Kiev');
@@ -57,7 +57,7 @@ function money($v): string { return str_replace(',00', '', number_format((float)
 final class Db {
     private static ?PDO $pdo = null;
     private static int $depth = 0;
-    private const NUM = ['total','cost','price','qty','amount','paid','profit','fee','discount','min_qty','balance','debt','sum','revenue','reserved','free','margin','buy_sum','price2','balance0','paid0','ret','expected','fact','have','pay_pct','pay_fix'];
+    private const NUM = ['total','cost','price','qty','amount','paid','profit','fee','discount','min_qty','balance','debt','sum','revenue','reserved','free','margin','buy_sum','price2','balance0','paid0','ret','expected','fact','have','pay_pct','pay_fix','plus','minus','returned'];
     static function pdo(): PDO {
         if (!self::$pdo) self::connect(cfg('db'));
         return self::$pdo;

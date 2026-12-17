@@ -2,7 +2,7 @@
 // Контакти, товари, склад, закупка, приходи.
 final class Contacts {
     static function brief(int $id): ?array {
-        $c = Db::one('SELECT id,name,phone,phone2,email,city,address,car,note FROM contacts WHERE id=?', [$id]);
+        $c = Db::one('SELECT id,name,phone,phone2,email,city,address,car,note,flag,discount FROM contacts WHERE id=?', [$id]);
         if (!$c) return null;
         $r = Db::one("SELECT COUNT(*) n, COALESCE(SUM(s.stage='done'),0) done, COALESCE(SUM(s.stage='cancel' OR s.code='returning'),0) refused, COALESCE(SUM(IF(s.stage='done',o.total,0)),0) total FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=?", [$id]);
         return $c + ['orders' => (int)$r['n'], 'done' => (int)$r['done'], 'refused' => (int)$r['refused'], 'spent' => (float)$r['total']];
@@ -24,7 +24,7 @@ final class Contacts {
         $dg = ltrim(preg_replace('/\D/', '', $q), '0');
         $p = [like($q)]; $x = 'name LIKE ?';
         if (strlen($dg) >= 3) { $x .= ' OR phone_n LIKE ?'; $p[] = like($dg); }
-        return Db::all("SELECT id,name,phone,city,address,car,(SELECT COUNT(*) FROM orders o WHERE o.client_id=contacts.id) orders,
+        return Db::all("SELECT id,name,phone,city,address,car,flag,discount,(SELECT COUNT(*) FROM orders o WHERE o.client_id=contacts.id) orders,
             (SELECT o.ship_city_ref FROM orders o WHERE o.client_id=contacts.id ORDER BY o.id DESC LIMIT 1) ship_city_ref,(SELECT o.ship_wh_ref FROM orders o WHERE o.client_id=contacts.id ORDER BY o.id DESC LIMIT 1) ship_wh_ref
             FROM contacts WHERE $w AND ($x) ORDER BY id DESC LIMIT 8", $p);
     }
@@ -32,12 +32,13 @@ final class Contacts {
         $sup = !empty($f['supplier']);
         $w = [$sup ? 'c.is_supplier=1' : 'c.is_client=1']; $p = [];
         if ($q = s($f['q'] ?? '', 80)) {
-            $x = 'c.name LIKE ? OR c.city LIKE ? OR c.car LIKE ?'; $p = [like($q), like($q), like($q)];
+            $x = 'c.name LIKE ? OR c.city LIKE ? OR c.car LIKE ? OR EXISTS(SELECT 1 FROM contact_cars k WHERE k.contact_id=c.id AND (k.car LIKE ? OR k.vin LIKE ? OR k.plate LIKE ?))'; $p = array_fill(0, 6, like($q));
             $dg = ltrim(preg_replace('/\D/', '', $q), '0');
             if (strlen($dg) >= 3) { $x .= ' OR c.phone_n LIKE ?'; $p[] = like($dg); }
             $w[] = "($x)";
         }
         inF($f, 'source', "IF(c.source='','-',c.source)", $w, $p); rangeF($f, 'created', 'c.created_at', $w, $p);
+        inF($f, 'flag', 'c.flag', $w, $p);
         if ($v = s($f['city'] ?? '', 60)) { $w[] = 'c.city LIKE ?'; $p[] = like($v); }
         if (!$sup) {
             rangeF($f, 'orders', '(SELECT COUNT(*) FROM orders o WHERE o.client_id=c.id)', $w, $p);
@@ -64,6 +65,7 @@ final class Contacts {
         $c['active'] = Db::all("SELECT o.id,o.num FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=? AND o.legacy=0 AND s.stage IN('new','work') ORDER BY o.num DESC", [$id]);
         $c['needs'] = Db::all("SELECT i.id,i.product_id,i.name,i.sku,i.qty,i.cost,i.supplier_id,o.num FROM order_items i JOIN orders o ON o.id=i.order_id JOIN statuses s ON s.id=o.status_id WHERE o.client_id=? AND o.legacy=0 AND s.stage IN('new','work') AND i.buy IN('need','ordered') ORDER BY o.num DESC,i.sort", [$id]);
         if (!Auth::can('profit')) foreach ($c['needs'] as &$x) unset($x['cost']);
+        $c += More::contact($c);
         $c['receipts'] = $c['is_supplier'] && Auth::can('stock') ? Db::all('SELECT id,num,invoice,total,created_at FROM receipts WHERE supplier_id=? ORDER BY id DESC LIMIT 100', [$id]) : [];
         return $c;
     }
@@ -72,6 +74,8 @@ final class Contacts {
         foreach (['name' => 190, 'phone2' => 40, 'email' => 120, 'city' => 120, 'address' => 255, 'car' => 190, 'source' => 40] as $k => $l) if (array_key_exists($k, $d)) $r[$k] = s($d[$k], $l);
         if (array_key_exists('note', $d)) $r['note'] = s($d['note'], 5000);
         if (array_key_exists('phone', $d)) $r += ['phone' => phoneF($d['phone']), 'phone_n' => phoneN($d['phone'])];
+        if (array_key_exists('flag', $d)) $r['flag'] = in_array($d['flag'], ['vip', 'risk'], true) ? $d['flag'] : '';
+        if (array_key_exists('discount', $d)) $r['discount'] = min(99, max(0, n($d['discount'])));
         foreach (['is_client', 'is_supplier'] as $k) if (array_key_exists($k, $d)) $r[$k] = $d[$k] ? 1 : 0;
         if (($r['name'] ?? 'x') === '') throw new UserError('Вкажіть ім’я або назву');
         $id = idOrNull($d['id'] ?? 0);
@@ -82,6 +86,7 @@ final class Contacts {
     static function delete(int $id): array {
         Auth::need('delete');
         if (Db::val('SELECT 1 FROM orders WHERE client_id=? LIMIT 1', [$id]) || Db::val('SELECT 1 FROM receipts WHERE supplier_id=? LIMIT 1', [$id]) || Db::val('SELECT 1 FROM money WHERE contact_id=? LIMIT 1', [$id])) throw new UserError('Є замовлення, приходи або оплати цього контакту, тому видалити його не можна');
+        foreach (['contact_cars', 'contact_notes'] as $t) Db::run("DELETE FROM $t WHERE contact_id=?", [$id]);
         Db::run('UPDATE tasks SET contact_id=NULL WHERE contact_id=?', [$id]);
         Db::run('DELETE FROM contacts WHERE id=?', [$id]);
         return ['ok' => true];
@@ -199,7 +204,7 @@ final class Purchase {
             $sup = idOrNull($d['supplier_id'] ?? 0);
             if (!$sup && s($d['supplier_name'] ?? '') !== '') $sup = Contacts::save(['name' => $d['supplier_name'], 'is_supplier' => 1, 'is_client' => 0])['id'];
             Db::lockNum();
-            $rid = Db::insert('receipts', ['num' => (int)Db::val('SELECT COALESCE(MAX(num),0)+1 FROM receipts'), 'supplier_id' => $sup, 'invoice' => s($d['invoice'] ?? '', 60), 'note' => s($d['note'] ?? ''), 'user_id' => Auth::id(), 'created_at' => now()]);
+            $rid = Db::insert('receipts', ['num' => (int)Db::val('SELECT COALESCE(MAX(num),0)+1 FROM receipts'), 'supplier_id' => $sup, 'invoice' => s($d['invoice'] ?? '', 60), 'note' => s($d['note'] ?? ''), 'user_id' => Auth::id(), 'created_at' => preg_match('/^\d{4}-\d\d-\d\d$/', $dt = (string)($d['date'] ?? '')) && $dt < date('Y-m-d') ? "$dt 12:00:00" : now()]);
             $num = (int)Db::val('SELECT num FROM receipts WHERE id=?', [$rid]);
             $total = 0; $orders = [];
             foreach ($lines as $l) {
@@ -220,6 +225,7 @@ final class Purchase {
                 }
                 $was = max(0, $p['qty']);
                 if ($price > 0) Db::update('products', (int)$pid, ['cost' => round(($was * $p['cost'] + $qty * $price) / ($was + $qty), 2)] + ($sup ? ['supplier_id' => $sup] : []));
+                if (!$it && empty($l['to_order']) && ($sp = n($l['sale'] ?? 0)) > 0 && $sp != $p['price']) Db::update('products', (int)$pid, ['price' => $sp]); // нова роздрібна
                 Db::insert('receipt_items', ['receipt_id' => $rid, 'product_id' => $pid, 'order_item_id' => $it['id'] ?? null, 'qty' => $qty, 'price' => $price]);
                 Products::move((int)$pid, $qty, 'receipt', ['receipt_id' => $rid, 'cost' => $price, 'note' => "Прихід №$num"]);
                 $total += $qty * $price;
@@ -250,6 +256,8 @@ final class Purchase {
     static function get(int $id): array {
         $r = Db::one('SELECT r.*,c.name supplier,u.name user,-COALESCE((SELECT SUM(m.amount) FROM money m WHERE m.receipt_id=r.id),0) paid FROM receipts r LEFT JOIN contacts c ON c.id=r.supplier_id LEFT JOIN users u ON u.id=r.user_id WHERE r.id=?', [$id]) ?? throw new UserError('Прихід не знайдено');
         $r['items'] = Db::all('SELECT i.*,p.name,p.sku,o.num order_num,o.id order_id FROM receipt_items i JOIN products p ON p.id=i.product_id LEFT JOIN order_items oi ON oi.id=i.order_item_id LEFT JOIN orders o ON o.id=oi.order_id WHERE i.receipt_id=? ORDER BY i.id', [$id]);
+        $r['pays'] = Auth::can('money') ? Db::all('SELECT m.id,m.amount,m.created_at,m.note,a.name account FROM money m JOIN accounts a ON a.id=m.account_id WHERE m.receipt_id=? ORDER BY m.id', [$id]) : [];
+        $r['backs'] = Db::all('SELECT id,num,total,created_at FROM receipts WHERE parent_id=? ORDER BY id', [$id]);
         return $r;
     }
     static function delete(int $id): array {

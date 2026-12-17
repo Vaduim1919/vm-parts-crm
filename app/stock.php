@@ -14,11 +14,12 @@ final class Returns {
                 $r = n($v); if ($r < 0 || $r > $i['qty']) throw new UserError("Можна повернути від 0 до {$i['qty']} шт: {$i['name']}");
                 $diff = round($r - $i['ret'], 2); if ($diff == 0) continue; $any = true;
                 Db::update('order_items', (int)$i['id'], ['ret' => $r]);
+                Db::insert('returns', ['order_id' => $id, 'item_id' => $i['id'], 'product_id' => $i['product_id'], 'name' => $i['name'], 'qty' => $diff, 'price' => $i['price'], 'cost' => $i['cost'], 'bad' => !empty($d['bad']) && $diff > 0 ? 1 : 0, 'reason' => $diff > 0 ? s($d['reason'] ?? '', 80) : s(Db::val('SELECT reason FROM returns WHERE item_id=? AND qty>0 ORDER BY id DESC LIMIT 1', [$i['id']]) ?? '', 80), 'user_id' => Auth::id(), 'created_at' => now()]);
                 if ($o['legacy']) { // склад за перенесеним замовленням не вівся, тому повернення рахується окремо
                     if ($i['product_id']) Products::move((int)$i['product_id'], $diff, 'return', ['order_id' => $id, 'cost' => $i['cost'], 'note' => "Повернення із замовлення №{$o['num']}"]);
                     Db::run('UPDATE orders SET profit=profit-? WHERE id=?', [round($diff * ($i['price'] - $i['cost']), 2), $id]);
                 }
-                Orders::log($id, $diff > 0 ? "Клієнт повернув: {$i['name']}, {$diff} шт" . (!empty($d['bad']) ? ' (брак)' : '') : "Повернення скасовано: {$i['name']}, " . abs($diff) . ' шт');
+                Orders::log($id, $diff > 0 ? "Клієнт повернув: {$i['name']}, {$diff} шт" . (!empty($d['bad']) ? ' (брак)' : '') . (s($d['reason'] ?? '') !== '' ? '. Причина: ' . s($d['reason'], 80) : '') : "Повернення скасовано: {$i['name']}, " . abs($diff) . ' шт');
                 $bad = !empty($d['bad']) && $diff > 0 ? [[(int)$i['product_id'], $diff, (float)$i['cost']]] : [];
                 Orders::syncStock($id);
                 foreach ($bad as [$p, $q, $c]) if ($p) Products::move($p, -$q, 'writeoff', ['cost' => $c, 'note' => "Брак, повернення №{$o['num']}"]);

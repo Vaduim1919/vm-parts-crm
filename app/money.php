@@ -21,6 +21,7 @@ final class Money {
                 case 'out': return ['id' => self::add(['amount' => -$a, 'kind' => 'expense', 'category' => s($d['category'] ?? '') ?: 'Інше'] + $d)];
                 case 'in': return ['id' => self::add(['amount' => $a, 'kind' => 'income', 'category' => s($d['category'] ?? '') ?: 'Інший прихід'] + $d)];
                 case 'supplier': if (!idOrNull($d['contact_id'] ?? 0)) throw new UserError('Виберіть постачальника'); return ['id' => self::add(['amount' => -$a, 'kind' => 'supplier', 'category' => 'Оплата постачальнику'] + $d)];
+                case 'supback': if (!idOrNull($d['contact_id'] ?? 0)) throw new UserError('Виберіть постачальника'); return ['id' => self::add(['amount' => $a, 'kind' => 'supplier', 'category' => 'Повернення від постачальника'] + $d)];
                 case 'transfer':
                     if ((int)($d['to_id'] ?? 0) === (int)($d['account_id'] ?? 0)) throw new UserError('Виберіть дві різні каси');
                     $x = self::add(['amount' => -$a, 'kind' => 'transfer', 'category' => 'Переказ між касами'] + $d);
@@ -69,9 +70,11 @@ final class Reports {
         $exp = Db::all("SELECT category,-SUM(amount) total FROM money WHERE kind='expense' AND created_at BETWEEN ? AND ? GROUP BY category ORDER BY total DESC", $p);
         $inc = (float)Db::val("SELECT COALESCE(SUM(amount),0) FROM money WHERE kind='income' AND created_at BETWEEN ? AND ?", $p);
         $e = array_sum(array_column($exp, 'total'));
+        [$pa, $pb] = More::prev($a, $b); $pp = ["$pa 00:00:00", "$pb 23:59:59"];
+        $prev = Db::one("SELECT COUNT(*) n, COALESCE(SUM(o.total),0) total, COALESCE(SUM(o.profit),0) profit $J WHERE s.stage='done' AND o.closed_at BETWEEN ? AND ?", $pp) + ['from' => $pa, 'to' => $pb, 'created' => (int)Db::val("SELECT COUNT(*) $J WHERE o.created_at BETWEEN ? AND ?", $pp)];
         $off = (float)Db::val("SELECT COALESCE(SUM(-qty*cost),0) FROM stock_moves WHERE (kind='writeoff' OR kind='count') AND created_at BETWEEN ? AND ?", $p);
         $grp = fn(string $k, string $j = '') => Db::all("SELECT $k name, CAST(COALESCE(SUM(s.stage='done'),0) AS SIGNED) n, CAST(COALESCE(SUM(s.stage='cancel'),0) AS SIGNED) refused, COALESCE(SUM(IF(s.stage='done',o.total,0)),0) total, COALESCE(SUM(IF(s.stage='done',o.profit,0)),0) profit $J $j WHERE s.stage IN('done','cancel') AND o.closed_at BETWEEN ? AND ? GROUP BY $k ORDER BY total DESC LIMIT 20", $p);
-        return ['from' => $a, 'to' => $b, 'created' => $created, 'done' => $done, 'refused' => $ref, 'expenses' => $exp, 'expense' => $e, 'income' => $inc, 'off' => $off, 'net' => round($done['profit'] - $e + $inc - $off, 2),
+        return ['prev' => $prev, 'returned' => (float)Db::val('SELECT COALESCE(SUM(qty*price),0) FROM returns WHERE created_at BETWEEN ? AND ?', $p), 'clients' => Db::all("SELECT c.id, COALESCE(c.name,'—') name, COUNT(*) n, SUM(o.total) total, SUM(o.profit) profit $J LEFT JOIN contacts c ON c.id=o.client_id WHERE s.stage='done' AND o.closed_at BETWEEN ? AND ? GROUP BY c.id,c.name ORDER BY total DESC LIMIT 20", $p), 'from' => $a, 'to' => $b, 'created' => $created, 'done' => $done, 'refused' => $ref, 'expenses' => $exp, 'expense' => $e, 'income' => $inc, 'off' => $off, 'net' => round($done['profit'] - $e + $inc - $off, 2),
             'days' => Db::all("SELECT DATE(o.created_at) d, COUNT(*) n, SUM(o.total) total $J WHERE o.created_at BETWEEN ? AND ? GROUP BY DATE(o.created_at) ORDER BY d", $p),
             'sources' => $grp("IF(o.source='','Не вказано',o.source)"), 'managers' => $grp("COALESCE(u.name,'—')", 'LEFT JOIN users u ON u.id=o.manager_id'),
             'products' => Db::all("SELECT i.name, i.sku, SUM(i.qty-i.ret) qty, SUM((i.qty-i.ret)*i.price) total, SUM((i.qty-i.ret)*(i.price-i.cost)) profit $J JOIN order_items i ON i.order_id=o.id WHERE s.stage='done' AND o.closed_at BETWEEN ? AND ? GROUP BY i.sku,i.name ORDER BY profit DESC LIMIT 20", $p),
@@ -105,7 +108,7 @@ final class Leads {
 
 final class Admin {
     const SECRET = ['np_key', 'tg_token'];
-    const OPEN = ['company', 'company_phone', 'company_address', 'company_req', 'warranty', 'sources', 'stuck_days', 'order_start', 'expense_cats', 'gh_repo',
+    const OPEN = ['company', 'company_phone', 'company_address', 'company_req', 'warranty', 'sources', 'stuck_days', 'order_start', 'expense_cats', 'ret_reasons', 'gh_repo',
         'np_key', 'np_sender', 'np_contact', 'np_phone', 'np_city', 'np_city_ref', 'np_wh', 'np_wh_ref', 'np_payer', 'np_cod', 'np_descr', 'np_weight',
         'tg_token', 'tg_chat', 'tg_orders', 'tg_daily', 'prom_ack', 'prom_ttn'];
     static function settings(): array {

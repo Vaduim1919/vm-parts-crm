@@ -41,4 +41,10 @@ return [1 => [
 "CREATE TABLE count_items (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, count_id INT UNSIGNED NOT NULL, product_id INT UNSIGNED NOT NULL, expected DECIMAL(12,2) NOT NULL, fact DECIMAL(12,2) NOT NULL, UNIQUE KEY u (count_id, product_id))",
 "ALTER TABLE users ADD pay_pct DECIMAL(5,2) NOT NULL DEFAULT 0, ADD pay_fix DECIMAL(12,2) NOT NULL DEFAULT 0, ADD pay_base VARCHAR(8) NOT NULL DEFAULT 'profit'",
 "ALTER TABLE money ADD staff_id INT UNSIGNED NULL, ADD pay_for CHAR(7) NULL, ADD KEY (staff_id, pay_for)",
+], 6 => [
+"CREATE TABLE returns (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, order_id INT UNSIGNED NOT NULL, item_id INT UNSIGNED NOT NULL, product_id INT UNSIGNED NULL, name VARCHAR(255) NOT NULL, qty DECIMAL(12,2) NOT NULL, price DECIMAL(12,2) NOT NULL DEFAULT 0, cost DECIMAL(12,2) NOT NULL DEFAULT 0, bad TINYINT NOT NULL DEFAULT 0, reason VARCHAR(80) NOT NULL DEFAULT '', user_id INT UNSIGNED NULL, created_at DATETIME NOT NULL, KEY (order_id), KEY (created_at))",
+"INSERT INTO returns (order_id,item_id,product_id,name,qty,price,cost,created_at) SELECT i.order_id,i.id,i.product_id,i.name,i.ret,i.price,i.cost,COALESCE(o.updated_at,o.created_at) FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.ret>0",
+"ALTER TABLE contacts ADD flag VARCHAR(8) NOT NULL DEFAULT '', ADD discount DECIMAL(5,2) NOT NULL DEFAULT 0",
+"CREATE TABLE contact_cars (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, contact_id INT UNSIGNED NOT NULL, car VARCHAR(190) NOT NULL, vin VARCHAR(40) NOT NULL DEFAULT '', plate VARCHAR(20) NOT NULL DEFAULT '', created_at DATETIME NOT NULL, KEY (contact_id), KEY (vin))",
+"CREATE TABLE contact_notes (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, contact_id INT UNSIGNED NOT NULL, user_id INT UNSIGNED NULL, text TEXT NOT NULL, created_at DATETIME NOT NULL, KEY (contact_id))",
 ]];

@@ -5,6 +5,7 @@ Auth::start();
 if (!Auth::user()) { header('Location: index.php'); exit; }
 session_write_close();
 header("Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'"); header('X-Robots-Tag: noindex'); header('Cache-Control: no-store');
+if (($_GET['t'] ?? '') === 'receipt') { require __DIR__ . '/app/print-receipt.php'; exit; }
 try { $o = Orders::get((int)($_GET['id'] ?? 0)); } catch (UserError $x) { http_response_code(404); exit('Замовлення не знайдено'); }
 foreach ($o['items'] as &$i0) $i0['qty'] -= $i0['ret']; unset($i0); $o['items'] = array_values(array_filter($o['items'], fn($i) => $i['qty'] > 0)); // повернуте не друкуємо
 $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES); $w = ($_GET['t'] ?? '') === 'warranty'; $S = fn($k) => (string)Set::get($k, '');
