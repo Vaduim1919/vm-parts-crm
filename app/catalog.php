@@ -256,9 +256,10 @@ final class Purchase {
         Auth::need('delete');
         Db::tx(function () use ($id) {
             $r = self::get($id);
+            if (Db::val('SELECT 1 FROM receipts WHERE parent_id=? LIMIT 1', [$id])) throw new UserError('За цим приходом є повернення постачальнику. Спершу скасуйте його.');
             if (Db::val('SELECT 1 FROM money WHERE receipt_id=? LIMIT 1', [$id])) throw new UserError('За цей прихід є оплата. Спершу видаліть її в розділі «Гроші».');
             foreach ($r['items'] as $i) {
-                if (!$r['legacy']) Products::move((int)$i['product_id'], -$i['qty'], 'fix', ['note' => "Скасовано прихід №{$r['num']}"]);
+                if (!$r['legacy']) Products::move((int)$i['product_id'], -$i['qty'], 'fix', ['note' => ($r['parent_id'] ? 'Скасовано повернення' : 'Скасовано прихід') . " №{$r['num']}"]);
                 if ($i['order_item_id']) { Db::run("UPDATE order_items SET buy='ordered' WHERE id=? AND buy='got'", [$i['order_item_id']]); if ($i['order_id']) { $o = Orders::row((int)$i['order_id']); if (Orders::statuses()[$o['status_id']]['code'] === 'pack') Orders::setStatus((int)$o['id'], (int)Orders::byCode('wait')['id'], 'прихід скасовано'); } }
             }
             Db::run('UPDATE stock_moves SET receipt_id=NULL WHERE receipt_id=?', [$id]);

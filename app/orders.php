@@ -38,6 +38,7 @@ final class Orders {
         inF($f, 'manager', 'COALESCE(o.manager_id,0)', $w, $p); inF($f, 'source', "IF(o.source='','-',o.source)", $w, $p); inF($f, 'status', 'o.status_id', $w, $p); inF($f, 'ship', 'o.ship', $w, $p); inF($f, 'pay', 'o.pay', $w, $p);
         if ($v = $f['supplier'] ?? []) { $q = []; $x = []; inF(['s' => $v], 's', 'x.supplier_id', $q, $x); if ($q) { $w[] = 'EXISTS(SELECT 1 FROM order_items x WHERE x.order_id=o.id AND ' . $q[0] . ')'; array_push($p, ...$x); } }
         match ($f['paid'] ?? '') { 'yes' => $w[] = 'o.paid>=o.total AND o.total>0', 'no' => $w[] = 'o.paid<=0 AND o.total>0', 'part' => $w[] = 'o.paid>0 AND o.paid<o.total', default => null };
+        if (!empty($f['returned'])) $w[] = 'EXISTS(SELECT 1 FROM order_items x WHERE x.order_id=o.id AND x.ret>0)';
         rangeF($f, 'sum', 'o.total', $w, $p); rangeF($f, 'closed', 'o.closed_at', $w, $p);
         if ($v = idOrNull($f['client'] ?? 0)) { $w[] = 'o.client_id=?'; $p[] = $v; }
         if ($v = s($f['from'] ?? '')) { $w[] = 'o.created_at>=?'; $p[] = "$v 00:00:00"; }
@@ -52,7 +53,7 @@ final class Orders {
         return [implode(' AND ', $w), $p];
     }
     const CARD = "o.id,o.num,o.status_id,o.status_at,o.total,o.paid,o.source,o.ship,o.ship_city,o.ttn,o.track_text,o.track_code,o.arrived_at,o.pay,o.note,o.alert,o.car,o.created_at,o.profit,o.manager_id,o.legacy,c.name client,c.phone,
-        (SELECT x.name FROM order_items x WHERE x.order_id=o.id ORDER BY x.sort,x.id LIMIT 1) item,(SELECT COUNT(*) FROM order_items x WHERE x.order_id=o.id) items_n,(SELECT COUNT(*) FROM events e WHERE e.order_id=o.id AND e.kind='comment') comments,(SELECT MIN(t.due_at) FROM tasks t WHERE t.order_id=o.id AND t.done_at IS NULL) task_at";
+        (SELECT x.name FROM order_items x WHERE x.order_id=o.id ORDER BY x.sort,x.id LIMIT 1) item,(SELECT COUNT(*) FROM order_items x WHERE x.order_id=o.id) items_n,(SELECT COUNT(*) FROM events e WHERE e.order_id=o.id AND e.kind='comment') comments,(SELECT MIN(t.due_at) FROM tasks t WHERE t.order_id=o.id AND t.done_at IS NULL) task_at,EXISTS(SELECT 1 FROM order_items x WHERE x.order_id=o.id AND x.ret>0) returned";
     const FROM = ' FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=o.client_id ';
 
     static function board(array $f): array {
@@ -177,6 +178,7 @@ final class Orders {
             $o = $was[(int)($i['id'] ?? 0)] ?? null;
             $qty = n($i['qty'] ?? 1);
             if ($qty <= 0) throw new UserError('Кількість має бути більшою за нуль: ' . s($i['name']));
+            if ($o && $qty < $o['ret']) throw new UserError('Повернуто більше, ніж лишається в замовленні: ' . s($i['name']));
             $r = ['name' => s($i['name']), 'sku' => s($i['sku'] ?? '', 80), 'qty' => $qty, 'price' => n($i['price'] ?? 0), 'supplier_id' => idOrNull($i['supplier_id'] ?? 0), 'sort' => $k];
             // товар завжди є в довіднику, щоб закупка і склад бачили його
             $r['product_id'] = $pid ?: Products::ensure($r['sku'], $r['name'], $r['price'], array_key_exists('cost', $i) ? n($i['cost']) : 0, $r['supplier_id']);
@@ -196,7 +198,7 @@ final class Orders {
     }
     static function recalc(int $id): void {
         $o = self::row($id);
-        $t = Db::one('SELECT COALESCE(SUM(qty*price),0) total, COALESCE(SUM(qty*cost),0) cost FROM order_items WHERE order_id=?', [$id]);
+        $t = Db::one('SELECT COALESCE(SUM((qty-ret)*price),0) total, COALESCE(SUM((qty-ret)*cost),0) cost FROM order_items WHERE order_id=?', [$id]);
         $total = max(0, round($t['total'] - $o['discount'], 2));
         $u = ['total' => $total, 'cost' => $t['cost']];
         $u['paid'] = $o['paid0'] + (float)Db::val("SELECT COALESCE(SUM(amount),0) FROM money WHERE order_id=? AND kind='order'", [$id]);
@@ -209,7 +211,7 @@ final class Orders {
         if ($o['legacy']) return;
         $want = [];
         if (self::statuses()[$o['status_id']]['stock_out'])
-            foreach (Db::all('SELECT product_id, SUM(qty) qty, MAX(cost) cost FROM order_items WHERE order_id=? AND product_id IS NOT NULL GROUP BY product_id', [$id]) as $r) $want[$r['product_id']] = $r;
+            foreach (Db::all('SELECT product_id, SUM(qty-ret) qty, MAX(cost) cost FROM order_items WHERE order_id=? AND product_id IS NOT NULL GROUP BY product_id', [$id]) as $r) $want[$r['product_id']] = $r;
         $have = [];
         foreach (Db::all("SELECT product_id, SUM(qty) qty FROM stock_moves WHERE order_id=? AND kind='order' GROUP BY product_id", [$id]) as $r) $have[$r['product_id']] = -$r['qty'];
         foreach (array_keys($want + $have) as $pid) {

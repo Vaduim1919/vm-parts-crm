@@ -69,11 +69,12 @@ final class Reports {
         $exp = Db::all("SELECT category,-SUM(amount) total FROM money WHERE kind='expense' AND created_at BETWEEN ? AND ? GROUP BY category ORDER BY total DESC", $p);
         $inc = (float)Db::val("SELECT COALESCE(SUM(amount),0) FROM money WHERE kind='income' AND created_at BETWEEN ? AND ?", $p);
         $e = array_sum(array_column($exp, 'total'));
+        $off = (float)Db::val("SELECT COALESCE(SUM(-qty*cost),0) FROM stock_moves WHERE (kind='writeoff' OR kind='count') AND created_at BETWEEN ? AND ?", $p);
         $grp = fn(string $k, string $j = '') => Db::all("SELECT $k name, CAST(COALESCE(SUM(s.stage='done'),0) AS SIGNED) n, CAST(COALESCE(SUM(s.stage='cancel'),0) AS SIGNED) refused, COALESCE(SUM(IF(s.stage='done',o.total,0)),0) total, COALESCE(SUM(IF(s.stage='done',o.profit,0)),0) profit $J $j WHERE s.stage IN('done','cancel') AND o.closed_at BETWEEN ? AND ? GROUP BY $k ORDER BY total DESC LIMIT 20", $p);
-        return ['from' => $a, 'to' => $b, 'created' => $created, 'done' => $done, 'refused' => $ref, 'expenses' => $exp, 'expense' => $e, 'income' => $inc, 'net' => round($done['profit'] - $e + $inc, 2),
+        return ['from' => $a, 'to' => $b, 'created' => $created, 'done' => $done, 'refused' => $ref, 'expenses' => $exp, 'expense' => $e, 'income' => $inc, 'off' => $off, 'net' => round($done['profit'] - $e + $inc - $off, 2),
             'days' => Db::all("SELECT DATE(o.created_at) d, COUNT(*) n, SUM(o.total) total $J WHERE o.created_at BETWEEN ? AND ? GROUP BY DATE(o.created_at) ORDER BY d", $p),
             'sources' => $grp("IF(o.source='','Не вказано',o.source)"), 'managers' => $grp("COALESCE(u.name,'—')", 'LEFT JOIN users u ON u.id=o.manager_id'),
-            'products' => Db::all("SELECT i.name, i.sku, SUM(i.qty) qty, SUM(i.qty*i.price) total, SUM(i.qty*(i.price-i.cost)) profit $J JOIN order_items i ON i.order_id=o.id WHERE s.stage='done' AND o.closed_at BETWEEN ? AND ? GROUP BY i.sku,i.name ORDER BY profit DESC LIMIT 20", $p),
+            'products' => Db::all("SELECT i.name, i.sku, SUM(i.qty-i.ret) qty, SUM((i.qty-i.ret)*i.price) total, SUM((i.qty-i.ret)*(i.price-i.cost)) profit $J JOIN order_items i ON i.order_id=o.id WHERE s.stage='done' AND o.closed_at BETWEEN ? AND ? GROUP BY i.sku,i.name ORDER BY profit DESC LIMIT 20", $p),
             'suppliers' => Db::all('SELECT COALESCE(c.name,\'—\') name, COUNT(*) n, SUM(r.total) total FROM receipts r LEFT JOIN contacts c ON c.id=r.supplier_id WHERE r.created_at BETWEEN ? AND ? GROUP BY r.supplier_id,c.name ORDER BY total DESC LIMIT 20', $p)];
     }
 }
@@ -112,8 +113,8 @@ final class Admin {
         $a = Set::all(); $o = [];
         foreach (self::OPEN as $k) $o[$k] = in_array($k, self::SECRET, true) ? (!empty($a[$k]) ? '••••' . substr($a[$k], -4) : '') : ($a[$k] ?? '');
         $o['prom'] = array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name'], 'on' => $c['on'], 'token' => $c['token'] ? '••••' . substr($c['token'], -4) : '', 'last' => $c['last'] ?? '', 'error' => $c['error'] ?? ''], $a['prom'] ?? []);
-        $o['msgs'] = Msg::all();
-        return ['settings' => $o, 'users' => Db::all('SELECT id,name,login,role,perms,active,seen_at FROM users ORDER BY active DESC,id'), 'statuses' => array_values(Orders::statuses()), 'accounts' => Money::accounts(),
+        $o['msgs'] = Msg::all(); $o['markup'] = Set::get('markup') ?: [];
+        return ['settings' => $o, 'users' => Db::all('SELECT id,name,login,role,perms,active,seen_at,pay_pct,pay_fix,pay_base FROM users ORDER BY active DESC,id'), 'statuses' => array_values(Orders::statuses()), 'accounts' => Money::accounts(),
             'backups' => Backup::list(), 'update' => Update::info(), 'ro' => RoApi::state(), 'cron' => Set::get('cron_last', ''), 'version' => CRM_VERSION, 'php' => PHP_VERSION, 'cron_cmd' => '* * * * * ' . (is_executable(PHP_BINDIR . '/php') ? PHP_BINDIR . '/php' : 'php') . ' ' . dirname(__DIR__) . '/cron.php'];
     }
     static function save(array $d): array {
@@ -123,6 +124,7 @@ final class Admin {
             if (in_array($k, self::SECRET, true) && str_starts_with((string)$d[$k], '••••')) continue;
             Set::put($k, is_array($d[$k]) ? array_values(array_filter(array_map(fn($x) => s($x, 80), $d[$k]), fn($x) => $x !== '')) : s($d[$k], 5000));
         }
+        if (isset($d['markup']) && is_array($d['markup'])) { $m = array_values(array_filter(array_map(fn($x) => ['to' => max(0, n($x['to'] ?? 0)), 'pct' => max(0, n($x['pct'] ?? 0))], array_slice($d['markup'], 0, 20)), fn($x) => $x['pct'] > 0)); usort($m, fn($a, $b) => ($a['to'] ?: 1e12) <=> ($b['to'] ?: 1e12)); Set::put('markup', $m); }
         if (isset($d['msgs']) && is_array($d['msgs'])) Msg::save($d['msgs']);
         if (isset($d['prom']) && is_array($d['prom'])) {
             $was = array_column(Set::get('prom', []), null, 'id'); $out = [];

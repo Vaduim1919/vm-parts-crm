@@ -7,7 +7,7 @@ $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES); $S = fn($k) => trim((st
 $o = is_string($k) && preg_match('/^[a-f0-9]{32}$/', $k) ? Db::one('SELECT id,num,status_id,created_at,total,paid,discount,ship,ship_city,ship_wh,ttn,pay FROM orders WHERE pub=?', [$k]) : null;
 if (!$o) http_response_code(404);
 else {
-    $s = Orders::statuses()[$o['status_id']]; $items = Db::all('SELECT name,sku,qty,price FROM order_items WHERE order_id=? ORDER BY sort,id', [$o['id']]);
+    $s = Orders::statuses()[$o['status_id']]; $items = Db::all('SELECT name,sku,qty-ret qty,price FROM order_items WHERE order_id=? AND qty>ret ORDER BY sort,id', [$o['id']]);
     $step = ['new' => 0, 'work' => 1, 'ship' => 2, 'done' => 3, 'cancel' => -1][$s['stage']] ?? 1;
     $name = ['new' => 'Замовлення прийнято', 'buy' => 'Готуємо товар', 'wait' => 'Готуємо товар', 'pack' => $o['ship'] === 'pickup' ? 'Можна забирати' : 'Готуємо до відправки', 'sent' => 'Посилка в дорозі', 'arrived' => 'Посилка чекає на вас', 'taken' => 'Отримано', 'returning' => 'Посилка повертається', 'done' => 'Виконано', 'refused' => 'Скасовано'][$s['code'] ?? ''] ?? ['Замовлення прийнято', 'Готуємо замовлення', 'Відправлено', 'Виконано'][$step] ?? 'Скасовано';
     $due = max(0, round($o['total'] - $o['paid'], 2)); $q = fn($v) => str_replace('.', ',', (string)(float)$v);
