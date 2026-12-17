@@ -191,14 +191,14 @@ final class Prom {
     /** Дублі, що з'явилися раніше: нове неоплачене замовлення з Prom і таке саме з RO App. Кожному замовленню RO App відповідає лише одне. */
     static function dups(): array {
         $o = $used = [];
-        foreach (Db::all("SELECT o.id,o.num,o.total,o.created_at,o.ext_cab,o.ext_id,c.name,c.phone_n FROM orders o JOIN statuses s ON s.id=o.status_id JOIN contacts c ON c.id=o.client_id WHERE o.legacy=0 AND COALESCE(o.ext_id,'')<>'' AND COALESCE(o.ext_cab,'') NOT IN('','ro') AND s.code='new' AND o.paid=0 AND o.ttn='' ORDER BY o.created_at") as $p)
-            foreach (Db::all("SELECT o.id,o.num FROM orders o JOIN contacts c ON c.id=o.client_id WHERE o.legacy=1 AND o.prom_ref IS NULL AND c.phone_n=? AND c.phone_n<>'' AND LEAST(ABS(o.total-?),ABS(o.total+o.discount-?))<1.01 AND o.created_at BETWEEN ? - INTERVAL 5 DAY AND ? + INTERVAL 5 DAY ORDER BY ABS(TIMESTAMPDIFF(SECOND,o.created_at,?))", [$p['phone_n'], $p['total'], $p['total'], $p['created_at'], $p['created_at'], $p['created_at']]) as $t)
+        foreach (Db::all("SELECT o.id,o.num,o.total,o.ttn,o.created_at,o.ext_cab,o.ext_id,c.name,c.phone_n FROM orders o JOIN statuses s ON s.id=o.status_id JOIN contacts c ON c.id=o.client_id WHERE o.legacy=0 AND COALESCE(o.ext_id,'')<>'' AND COALESCE(o.ext_cab,'') NOT IN('','ro') AND s.code='new' AND o.paid=0 ORDER BY o.created_at") as $p)
+            foreach (Db::all("SELECT o.id,o.num FROM orders o JOIN contacts c ON c.id=o.client_id WHERE o.legacy=1 AND o.prom_ref IS NULL AND c.phone_n=? AND c.phone_n<>'' AND (?='' OR o.ttn='' OR o.ttn=?) AND LEAST(ABS(o.total-?),ABS(o.total+o.discount-?))<1.01 AND o.created_at BETWEEN ? - INTERVAL 5 DAY AND ? + INTERVAL 5 DAY ORDER BY ABS(TIMESTAMPDIFF(SECOND,o.created_at,?))", [$p['phone_n'], $p['ttn'], $p['ttn'], $p['total'], $p['total'], $p['created_at'], $p['created_at'], $p['created_at']]) as $t)
                 if (!isset($used[$t['id']])) { $used[$t['id']] = 1; $o[] = $p + ['twin' => (int)$t['id'], 'twin_num' => (int)$t['num']]; break; }
         return $o;
     }
     static function merge(): array {
         Auth::need('delete'); $n = 0;
-        foreach (self::dups() as $p) { Orders::delete((int)$p['id']); Db::update('orders', $p['twin'], ['prom_ref' => $p['ext_cab'] . ':' . $p['ext_id']]); Orders::log($p['twin'], "Об’єднано з дублем №{$p['num']} із Prom"); $n++; }
+        foreach (self::dups() as $p) { Orders::delete((int)$p['id']); Db::update('orders', $p['twin'], ['prom_ref' => $p['ext_cab'] . ':' . $p['ext_id']] + ($p['ttn'] !== '' ? ['ttn' => $p['ttn'], 'ship' => 'np'] : [])); Orders::log($p['twin'], "Об’єднано з дублем №{$p['num']} із Prom"); $n++; }
         return ['n' => $n];
     }
     static function map(array $c, array $o): array {
