@@ -32,4 +32,6 @@ return [1 => [
 "CREATE TABLE ro_raw (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, kind VARCHAR(12) NOT NULL, ext_id BIGINT NOT NULL, parent BIGINT NOT NULL DEFAULT 0, json MEDIUMTEXT NOT NULL, UNIQUE KEY k (kind, ext_id, parent))",
 ], 3 => [
 "CREATE TABLE tasks (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, text VARCHAR(500) NOT NULL, due_at DATETIME NULL, done_at DATETIME NULL, reminded TINYINT NOT NULL DEFAULT 0, user_id INT UNSIGNED NULL, order_id INT UNSIGNED NULL, contact_id INT UNSIGNED NULL, created_at DATETIME NOT NULL, KEY (order_id), KEY (contact_id), KEY (done_at, due_at))",
+], 4 => [
+"ALTER TABLE orders ADD pub VARCHAR(32) NULL, ADD UNIQUE KEY (pub)",
 ]];

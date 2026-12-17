@@ -61,6 +61,9 @@ final class Contacts {
         $c = Db::one('SELECT * FROM contacts WHERE id=?', [$id]) ?? throw new UserError('Контакт не знайдено');
         $c['history'] = Db::all('SELECT ' . Orders::CARD . Orders::FROM . 'WHERE o.client_id=? ORDER BY o.num DESC LIMIT 100', [$id]);
         if (!Auth::can('profit')) foreach ($c['history'] as &$h) unset($h['profit']);
+        $c['active'] = Db::all("SELECT o.id,o.num FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=? AND o.legacy=0 AND s.stage IN('new','work') ORDER BY o.num DESC", [$id]);
+        $c['needs'] = Db::all("SELECT i.id,i.product_id,i.name,i.sku,i.qty,i.cost,i.supplier_id,o.num FROM order_items i JOIN orders o ON o.id=i.order_id JOIN statuses s ON s.id=o.status_id WHERE o.client_id=? AND o.legacy=0 AND s.stage IN('new','work') AND i.buy IN('need','ordered') ORDER BY o.num DESC,i.sort", [$id]);
+        if (!Auth::can('profit')) foreach ($c['needs'] as &$x) unset($x['cost']);
         $c['receipts'] = $c['is_supplier'] && Auth::can('stock') ? Db::all('SELECT id,num,invoice,total,created_at FROM receipts WHERE supplier_id=? ORDER BY id DESC LIMIT 100', [$id]) : [];
         return $c;
     }
@@ -205,7 +208,16 @@ final class Purchase {
                 if ($it && $it['buy'] === 'got') throw new UserError('Уже прийнято раніше: ' . $it['name']);
                 $price = array_key_exists('price', $l) ? max(0, n($l['price'])) : (float)($it['cost'] ?? 0);
                 $pid = idOrNull($l['product_id'] ?? 0) ?: ($it['product_id'] ?? null) ?: Products::ensure(s($l['sku'] ?? '', 80), s($l['name']), n($l['sale'] ?? 0), $price, $sup);
-                $p = Db::one('SELECT qty,cost FROM products WHERE id=? FOR UPDATE', [$pid]);
+                $p = Db::one('SELECT name,sku,price,qty,cost FROM products WHERE id=? FOR UPDATE', [$pid]) ?? throw new UserError('Товар не знайдено');
+                if (!$it && ($oid = idOrNull($l['to_order'] ?? 0))) { // докупили для клієнта: товар одразу стає позицією замовлення
+                    $o = Db::one('SELECT * FROM orders WHERE id=? FOR UPDATE', [$oid]) ?? throw new UserError('Замовлення не знайдено');
+                    if ($o['legacy'] || !in_array(Orders::statuses()[$o['status_id']]['stage'], ['new', 'work'], true)) throw new UserError("У замовлення №{$o['num']} товар уже не додати, воно відправлене або закрите");
+                    $sale = ($l['sale'] ?? '') !== '' ? max(0, n($l['sale'])) : (float)$p['price']; if ($sale <= 0) throw new UserError('Вкажіть ціну продажу: ' . $p['name']);
+                    $iid = Db::insert('order_items', ['order_id' => $oid, 'product_id' => $pid, 'sku' => $p['sku'], 'name' => $p['name'], 'qty' => $qty, 'price' => $sale, 'cost' => $price > 0 ? $price : $p['cost'], 'supplier_id' => $sup, 'buy' => 'ordered', 'sort' => 1 + (int)Db::val('SELECT MAX(sort) FROM order_items WHERE order_id=?', [$oid])]);
+                    Db::run('UPDATE orders SET ver=ver+1,updated_at=? WHERE id=?', [now(), $oid]);
+                    Orders::log($oid, 'Додано товар: ' . $p['name']);
+                    $it = Db::one('SELECT * FROM order_items WHERE id=?', [$iid]);
+                }
                 $was = max(0, $p['qty']);
                 if ($price > 0) Db::update('products', (int)$pid, ['cost' => round(($was * $p['cost'] + $qty * $price) / ($was + $qty), 2)] + ($sup ? ['supplier_id' => $sup] : []));
                 Db::insert('receipt_items', ['receipt_id' => $rid, 'product_id' => $pid, 'order_item_id' => $it['id'] ?? null, 'qty' => $qty, 'price' => $price]);

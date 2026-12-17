@@ -155,6 +155,13 @@ final class Orders {
         });
         return ['n' => $n, 'skip' => $skip];
     }
+    /** Посилання для клієнта: створюється за потреби; вимкнене більше не відкривається, нове буде іншим. */
+    static function link(int $id, bool $off): array {
+        $o = self::row($id);
+        if ($off) { Db::update('orders', $id, ['pub' => null]); self::log($id, 'Публічне посилання вимкнено'); return ['k' => '']; }
+        if (!$o['pub']) { Db::run('UPDATE orders SET pub=? WHERE id=? AND pub IS NULL', [bin2hex(random_bytes(16)), $id]); self::log($id, 'Створено публічне посилання'); }
+        return ['k' => (string)Db::val('SELECT pub FROM orders WHERE id=?', [$id])];
+    }
     static function nextNum(): int {
         Db::lockNum();
         return max((int)Db::val('SELECT MAX(num) FROM orders') + 1, (int)Set::get('order_start', 1));

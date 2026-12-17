@@ -1,5 +1,5 @@
 <?php
-const SCHEMA = 3;
+const SCHEMA = 4;
 /** Приводить базу до версії коду. Пам'ятає кожен виконаний крок, тому обірване оновлення продовжиться з того ж місця. */
 function migrate(): int {
     $has = Db::val("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='settings'");
