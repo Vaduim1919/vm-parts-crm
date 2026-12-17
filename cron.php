@@ -1,0 +1,19 @@
+<?php
+// Запускати щохвилини: php cron.php
+if (PHP_SAPI !== 'cli' && PHP_SAPI !== 'cgi-fcgi' || isset($_SERVER['REQUEST_METHOD'])) { http_response_code(404); exit; }
+require __DIR__ . '/app/boot.php';
+@set_time_limit(280);
+if (!Db::val("SELECT GET_LOCK('vmcrm_cron',0)")) exit;
+Set::put('cron_last', now());
+$job = function (string $k, int $every, callable $f) {
+    if (time() - (int)Set::get("job_$k", 0) < $every) return;
+    Set::put("job_$k", time());
+    try { $f(); } catch (Throwable $e) { logErr("cron $k: " . ($e instanceof UserError ? $e->getMessage() : $e)); }
+};
+if (Prom::cabs()) $job('prom', 180, function () { if (Db::val("SELECT GET_LOCK('vmcrm_prom',0)")) { Prom::sync(); Db::val("SELECT RELEASE_LOCK('vmcrm_prom')"); } });
+if (Set::get('np_key')) $job('track', 1800, fn() => NP::track());
+if (!empty((Set::get('ro_state') ?: [])['on'])) RoApi::step(45);
+$job('update', 43200, function () { try { Update::check(); } catch (UserError $e) {} });
+$job('remind', 50, fn() => TG::reminders());
+if ((int)date('G') >= 3) $job('backup_' . date('j'), 86400 * 2, fn() => Backup::make());
+if ((int)date('G') >= 9 && Set::get('tg_daily', '1') === '1') $job('daily_' . date('j'), 86400 * 2, fn() => TG::daily());

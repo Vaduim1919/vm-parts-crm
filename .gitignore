@@ -1,0 +1,10 @@
+app/config.php
+app/install-code.php
+storage/*
+!storage/.htaccess
+*.sql
+*.sql.gz
+*.xls
+*.xlsx
+*.csv
+*.log

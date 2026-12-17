@@ -1,0 +1,185 @@
+<?php
+// Нова Пошта, Prom, Telegram.
+final class NP {
+    static string $url = 'https://api.novaposhta.ua/v2.0/json/';
+    static function call(string $m, string $f, array $p = []): array {
+        $k = Set::get('np_key', '');
+        if (!$k) throw new UserError('Додайте ключ Нової Пошти в налаштуваннях');
+        $j = httpJson(cfg('np_url') ?: self::$url, ['apiKey' => $k, 'modelName' => $m, 'calledMethod' => $f, 'methodProperties' => (object)$p])['json'];
+        if (empty($j['success'])) throw new UserError('Нова Пошта: ' . (implode('; ', array_map('strval', array_values($j['errors'] ?? []))) ?: 'немає відповіді'));
+        return $j['data'] ?? [];
+    }
+    static function cities(string $q): array {
+        if (mb_strlen($q) < 2) return [];
+        $r = self::call('Address', 'searchSettlements', ['CityName' => $q, 'Limit' => '15', 'Page' => '1']);
+        return array_map(fn($a) => ['name' => $a['Present'], 'ref' => $a['DeliveryCity']], $r[0]['Addresses'] ?? []);
+    }
+    static function warehouses(string $city, string $q): array {
+        if (!$city) return [];
+        return array_map(fn($a) => ['name' => $a['Description'], 'ref' => $a['Ref'], 'postomat' => ($a['CategoryOfWarehouse'] ?? '') === 'Postomat'], self::call('Address', 'getWarehouses', ['CityRef' => $city, 'FindByString' => $q, 'Limit' => '40', 'Page' => '1']));
+    }
+    static function senders(): array {
+        Auth::need('settings'); $o = [];
+        foreach (self::call('Counterparty', 'getCounterparties', ['CounterpartyProperty' => 'Sender', 'Page' => '1']) as $c)
+            foreach (self::call('Counterparty', 'getCounterpartyContactPersons', ['Ref' => $c['Ref'], 'Page' => '1']) as $p)
+                $o[] = ['sender' => $c['Ref'], 'contact' => $p['Ref'], 'phone' => $p['Phones'] ?? '', 'name' => trim(($c['Description'] ?? '') . ' — ' . ($p['Description'] ?? ''))];
+        return $o;
+    }
+    static function create(array $d): array {
+        $o = Orders::row((int)$d['id']);
+        if ($o['ttn']) throw new UserError('У замовленні вже є ТТН ' . $o['ttn']);
+        foreach (['np_sender', 'np_contact', 'np_city_ref', 'np_wh_ref'] as $k) if (!Set::get($k)) throw new UserError('Заповніть відправника в налаштуваннях Нової Пошти');
+        $city = s($d['city_ref'] ?? $o['ship_city_ref'], 40); $wh = s($d['wh_ref'] ?? $o['ship_wh_ref'], 40);
+        if (!$city || !$wh) throw new UserError('Виберіть місто й відділення зі списку Нової Пошти');
+        $last = s($d['last'] ?? '', 60); $first = s($d['first'] ?? '', 60); $ph = phoneN($d['phone'] ?? '');
+        if ($last === '' || $first === '' || strlen($ph) !== 12) throw new UserError('Вкажіть прізвище, ім’я та повний телефон отримувача');
+        $r = self::call('Counterparty', 'save', ['FirstName' => $first, 'MiddleName' => s($d['middle'] ?? '', 60), 'LastName' => $last, 'Phone' => $ph, 'Email' => '', 'CounterpartyType' => 'PrivatePerson', 'CounterpartyProperty' => 'Recipient'])[0] ?? [];
+        $w = max(0.1, n($d['weight'] ?? 1)); [$l, $b, $h] = array_map(fn($k) => max(1, (int)($d[$k] ?? 10)), ['len', 'wid', 'hei']);
+        $cod = max(0, n($d['cod'] ?? 0)); $cost = max(1, n($d['cost'] ?? $o['total']));
+        $p = ['PayerType' => ($d['payer'] ?? '') === 'Sender' ? 'Sender' : 'Recipient', 'PaymentMethod' => 'Cash', 'DateTime' => date('d.m.Y'), 'CargoType' => 'Parcel', 'VolumeGeneral' => (string)round($l * $b * $h / 1e6, 4), 'Weight' => (string)$w,
+            'ServiceType' => !empty($d['postomat']) ? 'WarehousePostomat' : 'WarehouseWarehouse', 'SeatsAmount' => '1', 'Description' => s($d['descr'] ?? '', 100) ?: 'Автозапчастини', 'Cost' => (string)$cost,
+            'CitySender' => Set::get('np_city_ref'), 'Sender' => Set::get('np_sender'), 'SenderAddress' => Set::get('np_wh_ref'), 'ContactSender' => Set::get('np_contact'), 'SendersPhone' => phoneN(Set::get('np_phone', '')),
+            'CityRecipient' => $city, 'Recipient' => $r['Ref'] ?? '', 'RecipientAddress' => $wh, 'ContactRecipient' => $r['ContactPerson']['data'][0]['Ref'] ?? '', 'RecipientsPhone' => $ph,
+            'OptionsSeat' => [['volumetricVolume' => (string)round($l * $b * $h / 4000, 2), 'volumetricWidth' => (string)$b, 'volumetricLength' => (string)$l, 'volumetricHeight' => (string)$h, 'weight' => (string)$w]]];
+        if ($cod > 0) { if (Set::get('np_cod') === 'control') $p['AfterpaymentOnGoodsCost'] = (string)$cod; else $p['BackwardDeliveryData'] = [['PayerType' => 'Recipient', 'CargoType' => 'Money', 'RedeliveryString' => (string)$cod]]; }
+        $t = self::call('InternetDocument', 'save', $p)[0] ?? [];
+        if (empty($t['IntDocNumber'])) throw new UserError('Нова Пошта не повернула номер ТТН');
+        Db::update('orders', (int)$o['id'], ['ttn' => $t['IntDocNumber'], 'ttn_ref' => $t['Ref'] ?? '', 'track_code' => 1, 'track_text' => 'ТТН створено', 'ship_city_ref' => $city, 'ship_wh_ref' => $wh, 'ver' => $o['ver'] + 1, 'updated_at' => now()]);
+        Orders::log((int)$o['id'], "Створено ТТН {$t['IntDocNumber']}, доставка " . money($t['CostOnSite'] ?? 0));
+        Prom::sendTtn((int)$o['id']);
+        return ['ttn' => $t['IntDocNumber'], 'price' => (float)($t['CostOnSite'] ?? 0), 'date' => $t['EstimatedDeliveryDate'] ?? ''];
+    }
+    static function cancel(int $id): array {
+        $o = Orders::row($id);
+        if (!$o['ttn_ref']) throw new UserError('Цю ТТН створено не в CRM, видаліть її в кабінеті Нової Пошти');
+        self::call('InternetDocument', 'delete', ['DocumentRefs' => $o['ttn_ref']]);
+        Db::update('orders', $id, ['ttn' => '', 'ttn_ref' => '', 'track_code' => null, 'track_text' => '', 'ver' => $o['ver'] + 1]);
+        Orders::log($id, "Видалено ТТН {$o['ttn']}");
+        return ['id' => $id];
+    }
+    static function label(int $id): void {
+        $o = Orders::row($id); $k = Set::get('np_key', '');
+        if (!$o['ttn'] || !$k) throw new UserError('Немає ТТН або ключа Нової Пошти');
+        $c = curl_init('https://my.novaposhta.ua/orders/printMarking100x100/orders[]/' . rawurlencode($o['ttn']) . '/type/pdf/apiKey/' . rawurlencode($k));
+        curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => true, CURLOPT_TIMEOUT => 25]);
+        $r = (string)curl_exec($c);
+        if (!str_starts_with($r, '%PDF')) throw new UserError('Нова Пошта не віддала наліпку. Роздрукуйте її в кабінеті.');
+        header('Content-Type: application/pdf'); header("Content-Disposition: inline; filename=\"ttn-{$o['ttn']}.pdf\""); echo $r;
+    }
+    /** Статус посилки → статус замовлення. */
+    static function target(int $c): ?string {
+        return match (true) { in_array($c, [4, 41, 5, 6, 101, 104, 112, 12], true) => 'sent', in_array($c, [7, 8], true) => 'arrived', in_array($c, [9, 10, 11, 106], true) => 'taken', in_array($c, [102, 103, 105, 108], true) => 'returning', default => null };
+    }
+    static function track(array $ids = []): array {
+        $rows = Db::all("SELECT o.id,o.ttn,o.total,o.paid,o.track_code,s.code,c.phone_n FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=o.client_id WHERE o.ship='np' AND o.ttn<>'' AND s.code IN('pack','sent','arrived','returning')" . ($ids ? ' AND o.id IN(' . Db::in($ids) . ')' : '') . ' ORDER BY o.track_at LIMIT 1000', $ids);
+        $n = 0;
+        foreach (array_chunk($rows, 100) as $part) {
+            $by = array_column($part, null, 'ttn');
+            foreach (self::call('TrackingDocument', 'getStatusDocuments', ['Documents' => array_map(fn($r) => ['DocumentNumber' => $r['ttn'], 'Phone' => $r['phone_n']], $part)]) as $t) {
+                $o = $by[$t['Number'] ?? ''] ?? null; if (!$o) continue;
+                $code = (int)($t['StatusCode'] ?? 0);
+                $u = ['track_code' => $code, 'track_text' => s($t['Status'] ?? ''), 'track_at' => now()];
+                if (in_array($code, [7, 8], true) && ($x = strtotime((string)($t['ActualDeliveryDate'] ?? ''))) && $x > 0) $u['arrived_at'] = date('Y-m-d H:i:s', $x);
+                Db::update('orders', $o['id'], $u);
+                $to = self::target($code);
+                if ($to === 'taken' && $o['paid'] + 0.01 >= $o['total']) $to = 'done';
+                $rank = ['pack' => 0, 'sent' => 1, 'arrived' => 2, 'taken' => 3, 'returning' => 3, 'done' => 4];
+                if ($to && $to !== $o['code'] && $o['code'] !== 'returning' && $rank[$to] > $rank[$o['code']]) { Orders::setStatus((int)$o['id'], (int)Orders::byCode($to)['id'], 'Нова Пошта'); $n++; }
+            }
+        }
+        return ['checked' => count($rows), 'moved' => $n];
+    }
+}
+
+final class Prom {
+    static string $url = 'https://my.prom.ua/api/v1/';
+    static function cabs(): array { return array_values(array_filter(Set::get('prom', []), fn($c) => $c['on'] && $c['token'])); }
+    private static function api(array $c, string $path, ?array $body = null): array {
+        $r = httpJson((cfg('prom_url') ?: self::$url) . $path, $body, ['Authorization: Bearer ' . $c['token'], 'X-LANGUAGE: uk']);
+        if ($r['code'] === 401 || $r['code'] === 403) throw new UserError("Prom «{$c['name']}»: ключ не підходить або не має прав на замовлення");
+        if ($r['code'] >= 400) throw new UserError("Prom «{$c['name']}»: помилка {$r['code']} " . s($r['json']['error'] ?? '', 120));
+        return $r['json'];
+    }
+    static function sum($v): float { return n(rtrim(preg_replace('/[^\d.,\-]/u', '', (string)$v), '.,')); }
+    static function sync(): array {
+        $new = 0; $errs = []; $all = Set::get('prom', []);
+        foreach ($all as &$c) {
+            if (!$c['on'] || !$c['token']) continue;
+            try {
+                $from = date('Y-m-d\TH:i:s', strtotime(($c['last'] ?? '') ?: '-1 day') - 2 * 86400);
+                $at = now();
+                foreach (self::api($c, 'orders/list?' . http_build_query(['limit' => 100, 'date_from' => $from]))['orders'] ?? [] as $o) $new += self::import($c, $o) ? 1 : 0;
+                $c['last'] = $at; $c['error'] = '';
+            } catch (Throwable $e) { $c['error'] = $errs[] = $e instanceof UserError ? $e->getMessage() : 'Внутрішня помилка'; if (!$e instanceof UserError) logErr('prom ' . $e); }
+        }
+        unset($c);
+        Set::put('prom', $all);
+        return ['new' => $new, 'errors' => $errs];
+    }
+    private static function import(array $c, array $o): bool {
+        $ex = Db::one('SELECT o.id,o.alert,s.code FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.ext_cab=? AND o.ext_id=?', [$c['id'], (string)$o['id']]);
+        $st = $o['status'] ?? '';
+        if ($ex) {
+            if ($st === 'canceled' && $ex['alert'] === '' && in_array($ex['code'], ['new', 'buy', 'wait', 'pack'], true)) { Db::update('orders', (int)$ex['id'], ['alert' => 'Скасовано на Prom']); Orders::log((int)$ex['id'], 'Клієнт скасував замовлення на Prom'); }
+            return false;
+        }
+        if (!in_array($st, ['pending', 'received', 'paid'], true)) return false;
+        $d = self::map($c, $o);
+        $id = Orders::save($d)['id'];
+        Db::update('orders', $id, ['manager_id' => null]);
+        if (!empty($o['cpa_commission']['amount'])) { Db::update('orders', $id, ['fee' => self::sum($o['cpa_commission']['amount'])]); Orders::recalc($id); }
+        if (Set::get('prom_ack') === '1' && $st === 'pending') try { self::api($c, 'orders/set_status', ['status' => 'received', 'ids' => [(int)$o['id']]]); } catch (UserError $e) { Orders::log($id, $e->getMessage()); }
+        if (Set::get('tg_orders', '1') === '1') TG::send("🛒 Нове замовлення №" . Orders::row($id)['num'] . " ({$c['name']})\n" . $d['client']['name'] . ', ' . phoneF($d['client']['phone']) . "\n" . implode("\n", array_map(fn($i) => "• {$i['name']} × {$i['qty']}", $d['items'])) . "\n" . money(Orders::row($id)['total']));
+        return true;
+    }
+    static function map(array $c, array $o): array {
+        $items = [];
+        foreach ($o['products'] ?? [] as $p) {
+            $sku = s($p['sku'] ?? '', 80); $name = is_array($p['name'] ?? '') ? ($p['name']['uk'] ?? reset($p['name'])) : ($p['name'] ?? '');
+            $x = $sku !== '' ? Db::one('SELECT id,cost,supplier_id FROM products WHERE sku_n=? AND active=1 LIMIT 1', [skuN($sku)]) : null;
+            $items[] = ['name' => s($name) ?: 'Товар з Prom', 'sku' => $sku, 'qty' => n($p['quantity'] ?? 1) ?: 1, 'price' => self::sum($p['price'] ?? 0), 'product_id' => $x['id'] ?? null, 'supplier_id' => $x['supplier_id'] ?? null];
+        }
+        $dn = mb_strtolower((string)($o['delivery_option']['name'] ?? '')); $pn = mb_strtolower((string)($o['payment_option']['name'] ?? ''));
+        $ship = str_contains($dn, 'укр') ? 'ukr' : (str_contains($dn, 'самов') ? 'pickup' : (str_contains($dn, 'нов') || $dn === '' ? 'np' : 'other'));
+        $pay = str_contains($pn, 'пром') || str_contains($pn, 'prom') ? 'prom' : (str_contains($pn, 'наклад') || str_contains($pn, 'налож') || str_contains($pn, 'післяпл') ? 'cod' : (str_contains($pn, 'готів') ? 'cash' : (str_contains($pn, 'рахун') || str_contains($pn, 'карт') ? 'fop' : 'cod')));
+        $adr = s($o['delivery_address'] ?? ''); $parts = array_map('trim', explode(',', $adr, 2));
+        $t = strtotime((string)($o['date_created'] ?? ''));
+        return ['client' => ['name' => trim(($o['client_first_name'] ?? '') . ' ' . ($o['client_last_name'] ?? '')), 'phone' => $o['phone'] ?? ''], 'items' => $items, 'source' => $c['name'], 'ext_cab' => $c['id'], 'ext_id' => (string)$o['id'],
+            'ship' => $ship, 'pay' => $pay, 'ship_city' => count($parts) === 2 ? $parts[0] : '', 'ship_wh' => $parts[1] ?? $adr, 'ship_wh_ref' => s($o['delivery_provider_data']['recipient_warehouse_id'] ?? '', 40), 'ttn' => s($o['delivery_provider_data']['declaration_number'] ?? '', 40),
+            'client_note' => s($o['client_notes'] ?? '', 2000), 'note' => '', 'created_at' => $t ? date('Y-m-d H:i:s', $t) : now()];
+    }
+    static function sendTtn(int $id): void {
+        if (Set::get('prom_ttn') !== '1') return;
+        $o = Orders::row($id);
+        foreach (self::cabs() as $c) if ($c['id'] === $o['ext_cab']) try {
+            self::api($c, 'delivery/save_declaration_id', ['order_id' => (int)$o['ext_id'], 'declaration_id' => $o['ttn'], 'delivery_type' => $o['ship'] === 'ukr' ? 'ukrposhta' : 'nova_poshta']);
+            Orders::log($id, 'ТТН передано на Prom');
+        } catch (UserError $e) { Orders::log($id, 'ТТН не передано на Prom: ' . $e->getMessage()); }
+    }
+}
+
+final class TG {
+    static function send(string $t, bool $strict = false): void {
+        $k = Set::get('tg_token', ''); $c = Set::get('tg_chat', '');
+        if (!$k || !$c) { if ($strict) throw new UserError('Вкажіть токен бота і чат'); return; }
+        try {
+            foreach (preg_split('/[\s,;]+/', (string)$c) as $id) { $r = httpJson((cfg('tg_url') ?: 'https://api.telegram.org') . "/bot$k/sendMessage", ['chat_id' => $id, 'text' => $t, 'disable_web_page_preview' => true], [], 10); if (empty($r['json']['ok'])) throw new UserError('Telegram: ' . ($r['json']['description'] ?? 'немає відповіді')); }
+        } catch (UserError $e) { if ($strict) throw $e; logErr('telegram: ' . $e->getMessage()); }
+    }
+    static function findChat(): array {
+        Auth::need('settings'); $k = Set::get('tg_token', '');
+        if (!$k) throw new UserError('Спершу збережіть токен бота');
+        $o = [];
+        foreach (httpJson((cfg('tg_url') ?: 'https://api.telegram.org') . "/bot$k/getUpdates", null, [], 10)['json']['result'] ?? [] as $u) if ($c = $u['message']['chat'] ?? null) $o[$c['id']] = ['id' => (string)$c['id'], 'name' => $c['title'] ?? trim(($c['first_name'] ?? '') . ' ' . ($c['last_name'] ?? ''))];
+        if (!$o) throw new UserError('Напишіть своєму боту будь-що в Telegram і натисніть ще раз');
+        return array_values($o);
+    }
+    static function daily(): void {
+        $f = Orders::focus(); $b = [];
+        foreach (Db::all('SELECT s.name, COUNT(*) n FROM orders o JOIN statuses s ON s.id=o.status_id WHERE s.on_board=1 GROUP BY s.id,s.name,s.sort ORDER BY s.sort') as $r) $b[] = "{$r['name']}: {$r['n']}";
+        self::send("☀️ Доброго ранку! На сьогодні:\n" . ($b ? implode("\n", $b) : 'активних замовлень немає') . ($f['stuck']['n'] ? "\n\n⚠️ Довго лежать на відділенні: {$f['stuck']['n']}" : ''));
+    }
+    static function reminders(): void {
+        foreach (Db::all("SELECT * FROM leads WHERE reminded=0 AND remind_at<=? AND status IN('new','work','think') LIMIT 20", [now()]) as $l) { Db::update('leads', $l['id'], ['reminded' => 1]); self::send("⏰ Нагадування: {$l['name']} {$l['phone']}\n{$l['text']}"); }
+    }
+}
