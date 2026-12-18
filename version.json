@@ -1,7 +1,7 @@
 {
- "version": "1.8.0",
- "zip": "release/vm-parts-crm-1.8.0.zip",
- "sha256": "aab3e65d66a7f3182208a6ddc02137bf79a4f3ef7e4bd4a3902d1d9d1fd5044b",
+ "version": "1.8.1",
+ "zip": "release/vm-parts-crm-1.8.1.zip",
+ "sha256": "3508ff4f2dfab9664df459ae7a44c35569d495794ee9624ccd46c754c715dcba",
  "notes": [
   "Налаштування → Безпека: вхід із кодом із телефона й запасними кодами",
   "Журнал: хто входив, що видаляв, змінював і вивантажував",
