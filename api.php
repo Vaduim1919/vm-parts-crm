@@ -15,6 +15,7 @@ try {
     $post = $_SERVER['REQUEST_METHOD'] === 'POST';
     $multi = str_starts_with($_SERVER['CONTENT_TYPE'] ?? '', 'multipart/');
     $d = $multi ? $_POST : ($post ? (json_decode(file_get_contents('php://input'), true) ?: []) : $_GET);
+    Sec::headers();
     if ($a === 'login') { if (!$post || ($_SERVER['HTTP_X_CRM'] ?? '') !== '1') throw new UserError('Невірний запит'); out(Auth::login($d)); }
     if (!Auth::user()) out(['error' => 'Увійдіть', 'auth' => true], 401);
     $get = ['export', 'file', 'label', 'backup.get'];
@@ -50,7 +51,8 @@ try {
         'reports' => $P('reports', function () use ($d) { Auth::need('profit'); return Reports::summary($d); }),
         'leads.list' => fn() => Leads::list($d), 'leads.save' => fn() => Leads::save($d), 'leads.delete' => fn() => Leads::delete($id),
         'settings' => fn() => Admin::settings(), 'settings.save' => fn() => Admin::save($d), 'users.save' => fn() => Admin::user($d), 'statuses.save' => fn() => Admin::status($d), 'accounts.save' => fn() => Admin::accountSave($d),
-        'me.pass' => function () use ($d) { if (!password_verify((string)($d['old'] ?? ''), Auth::$u['pass'])) throw new UserError('Поточний пароль невірний'); if (mb_strlen((string)($d['new'] ?? '')) < 8) throw new UserError('Пароль має бути не коротший за 8 символів'); $h = password_hash($d['new'], PASSWORD_DEFAULT); Db::update('users', Auth::id(), ['pass' => $h]); session_start(); $_SESSION['ph'] = substr(hash('sha256', $h), 0, 24); session_write_close(); return ['ok' => true]; },
+        'sec' => fn() => Sec::page(), 'sec.begin' => fn() => Sec::begin($d), 'sec.enable' => fn() => Sec::enable($d), 'sec.disable' => fn() => Sec::disable($d), 'sec.others' => fn() => Sec::others(),
+        'me.pass' => function () use ($d) { Auth::confirm((string)($d['old'] ?? '')); Auth::weak((string)($d['new'] ?? ''), Auth::$u['login']); $h = password_hash($d['new'], PASSWORD_DEFAULT); Db::update('users', Auth::id(), ['pass' => $h]); session_start(); $_SESSION['ph'] = substr(hash('sha256', $h), 0, 24); session_write_close(); return ['ok' => true]; },
         'ro.file' => fn() => RoFiles::upload($_FILES['file'] ?? []), 'ro.run' => fn() => RoFiles::run($d), 'ro.start' => fn() => RoApi::start($d), 'ro.stop' => fn() => RoApi::stop(), 'ro.forget' => fn() => RoApi::forget(), 'ro.step' => $P('settings', fn() => RoApi::step(12)), 'ro.check' => fn() => RoApi::check(), 'ro.apply' => fn() => RoApi::apply(), 'ro.verify' => $P('settings', fn() => RoApi::verify()),
         'update.check' => $P('settings', fn() => [Update::check(), 'ok' => true]), 'update.apply' => fn() => Update::apply(), 'update.back' => fn() => Update::back(),
         'import.run' => fn() => Import::run($d), 'import.upload' => fn() => Import::upload($_FILES['file'] ?? [], (string)($d['kind'] ?? '')),
@@ -74,11 +76,12 @@ try {
             $n = 'logo-' . bin2hex(random_bytes(6)) . ".$x"; if (!move_uploaded_file($f['tmp_name'], dataDir('files') . "/$n")) throw new UserError('Не вдалося зберегти файл');
             if ($old = (string)Set::get('logo', '')) @unlink(dataDir('files') . '/' . basename($old)); Set::put('logo', $n); return ['ok' => true]; }),
         'logo.delete' => $P('settings', function () { if ($old = (string)Set::get('logo', '')) @unlink(dataDir('files') . '/' . basename($old)); Set::put('logo', ''); return ['ok' => true]; }),
-        'files.delete' => function () use ($id) { $f = Db::one('SELECT * FROM files WHERE id=?', [$id]) ?? throw new UserError('Файл не знайдено'); @unlink(dataDir('files') . '/' . $f['path']); Db::run('DELETE FROM files WHERE id=?', [$id]); return ['id' => (int)$f['order_id']]; },
+        'files.delete' => function () use ($id) { $f = Db::one('SELECT * FROM files WHERE id=?', [$id]) ?? throw new UserError('Файл не знайдено'); if ((int)$f['user_id'] !== Auth::id()) Auth::need('delete'); @unlink(dataDir('files') . '/' . $f['path']); Db::run('DELETE FROM files WHERE id=?', [$id]); return ['id' => (int)$f['order_id']]; },
         'file' => function () use ($id) { $f = Db::one('SELECT * FROM files WHERE id=?', [$id]) ?? throw new UserError('Файл не знайдено'); header('Content-Type: ' . $f['mime']); header('X-Content-Type-Options: nosniff'); header('Content-Security-Policy: sandbox'); header('Content-Disposition: inline; filename*=UTF-8\'\'' . rawurlencode($f['name'])); readfile(dataDir('files') . '/' . $f['path']); exit; },
         'label' => function () use ($id) { NP::label($id); exit; },
-        'backup.get' => $P('settings', function () use ($d) { if (Auth::$u['role'] !== 'owner') throw new UserError('Копії може завантажувати лише власник'); $n = basename((string)($d['name'] ?? '')); $p = dataDir('backups') . "/$n"; if (!preg_match('/^crm-[\d-]+\.sql\.gz$/', $n) || !is_file($p)) throw new UserError('Копію не знайдено'); header('Content-Type: application/gzip'); header("Content-Disposition: attachment; filename=\"$n\""); header('Content-Length: ' . filesize($p)); readfile($p); exit; }),
+        'backup.get' => $P('settings', function () use ($d) { if (Auth::$u['role'] !== 'owner') throw new UserError('Копії може завантажувати лише власник'); $n = basename((string)($d['name'] ?? '')); $p = dataDir('backups') . "/$n"; if (!preg_match('/^crm-[\da-f-]+\.sql\.gz$/', $n) || !is_file($p)) throw new UserError('Копію не знайдено'); header('Content-Type: application/gzip'); header("Content-Disposition: attachment; filename=\"$n\""); header('Content-Length: ' . filesize($p)); readfile($p); exit; }),
         'export' => function () use ($d) {
+            Auth::need('export');
             $f = ['all' => 1] + $d; $x = Auth::can('profit');
             switch ($d['kind'] ?? '') {
                 case 'orders': $st = Orders::statuses(); csv('orders', ['Номер', 'Дата', 'Статус', 'Клієнт', 'Телефон', 'Товар', 'Сума', 'Оплачено', 'Джерело', 'ТТН', 'Місто', 'Примітка'], array_map(fn($o) => [$o['num'], $o['created_at'], $st[$o['status_id']]['name'], $o['client'], $o['phone'], $o['item'] . ($o['items_n'] > 1 ? ' +' . ($o['items_n'] - 1) : ''), $o['total'], $o['paid'], $o['source'], $o['ttn'], $o['ship_city'], $o['note']], Orders::list($f)['rows']));
@@ -90,7 +93,9 @@ try {
             throw new UserError('Нічого вивантажувати'); },
     ];
     if (!isset($R[$a])) throw new UserError('Невідома дія');
-    out($R[$a]());
+    $note = Sec::about($a, $d, $id); if ($note !== '' && in_array($a, ['export', 'backup.get'], true)) { if (Auth::can($a === 'export' ? 'export' : 'settings')) Sec::log($a, $note); $note = ''; } // ці дії віддають файл і завершують роботу
+    $res = $R[$a](); if ($note !== '') Sec::log($a, $note);
+    out($res);
 } catch (UserError $e) {
     out(['error' => $e->getMessage()], 422);
 } catch (Throwable $e) {

@@ -15,5 +15,5 @@ if (Set::get('np_key')) $job('track', 1800, fn() => NP::track());
 if (!empty((Set::get('ro_state') ?: [])['on'])) RoApi::step(45);
 $job('update', 43200, function () { try { Update::check(); } catch (UserError $e) {} });
 $job('remind', 50, function () { TG::reminders(); Tasks::remind(); });
-if ((int)date('G') >= 3) $job('backup_' . date('j'), 86400 * 2, fn() => Backup::make());
+if ((int)date('G') >= 3) $job('backup_' . date('j'), 86400 * 2, function () { Set::sealAll(); Backup::make(); Db::run('DELETE FROM sec_log WHERE at<?', [date('Y-m-d H:i:s', time() - 365 * 86400)]); });
 if ((int)date('G') >= 9 && Set::get('tg_daily', '1') === '1') $job('daily_' . date('j'), 86400 * 2, fn() => TG::daily());

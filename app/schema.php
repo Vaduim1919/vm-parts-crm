@@ -54,4 +54,8 @@ return [1 => [
 "UPDATE money SET category=CASE category WHEN 'Client''s payment for service, goods' THEN 'Оплата від клієнта' WHEN 'Payout' THEN 'Виплата' WHEN 'Prepayment' THEN 'Передоплата' WHEN 'Payments to suppliers of goods and spare parts' THEN 'Оплата постачальнику' WHEN 'Clients refund' THEN 'Повернення клієнту' WHEN 'Refunds from the supplier' THEN 'Повернення від постачальника' WHEN 'RO App' THEN 'Без статті' ELSE category END WHERE ext IS NOT NULL",
 ], 9 => [
 "ALTER TABLE orders ADD prom_ref VARCHAR(60) NULL, ADD KEY (prom_ref)",
+], 10 => [
+"ALTER TABLE users ADD totp VARCHAR(190) NOT NULL DEFAULT '', ADD totp_at BIGINT NOT NULL DEFAULT 0, ADD recovery TEXT NULL, ADD sess INT NOT NULL DEFAULT 1",
+"ALTER TABLE login_fails ADD login VARCHAR(80) NOT NULL DEFAULT '', ADD KEY (login)",
+"CREATE TABLE sec_log (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, user_id INT UNSIGNED NULL, ip VARCHAR(45) NOT NULL DEFAULT '', ua VARCHAR(60) NOT NULL DEFAULT '', act VARCHAR(20) NOT NULL, text VARCHAR(255) NOT NULL DEFAULT '', at DATETIME NOT NULL, KEY (at), KEY (act, at), KEY (user_id))",
 ]];

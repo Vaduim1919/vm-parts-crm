@@ -103,7 +103,7 @@ const Th = ({k, f, set, r, children}) => html`<th class=${'s' + (r ? ' r' : '')}
 function Pg({d, f, set, csv}) {
   const n = +d.sum.n, P = Math.max(1, Math.ceil(n / d.per)), p = f.page || 1;
   const url = csv && 'api.php?' + new URLSearchParams({a: 'export', kind: csv, f: JSON.stringify({...f, page: undefined})});
-  return html`<div class="pg"><span class="mut">Усього ${fq(n)}</span><span class="sp"></span>${P > 1 && html`<button class="b s" disabled=${p < 2} onClick=${() => set({page: p - 1})}>Назад</button><span>${p} з ${P}</span><button class="b s" disabled=${p >= P} onClick=${() => set({page: p + 1})}>Далі</button>`}${csv && html`<a class="b s" href=${url}>У файл Excel (CSV)</a>`}</div>`;
+  return html`<div class="pg"><span class="mut">Усього ${fq(n)}</span><span class="sp"></span>${P > 1 && html`<button class="b s" disabled=${p < 2} onClick=${() => set({page: p - 1})}>Назад</button><span>${p} з ${P}</span><button class="b s" disabled=${p >= P} onClick=${() => set({page: p + 1})}>Далі</button>`}${csv && can('export') && html`<a class="b s" href=${url}>У файл Excel (CSV)</a>`}</div>`;
 }
 const Emp = ({t, children}) => html`<div class="emp"><h2>${t}</h2>${children}</div>`;
 const Wait = () => html`<div class="emp">Завантажую…</div>`;

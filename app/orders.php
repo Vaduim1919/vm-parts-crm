@@ -282,6 +282,7 @@ final class Orders {
         $a = n($d['amount'] ?? 0);
         if ($a == 0) throw new UserError('Вкажіть суму');
         Db::tx(function () use ($d, $id, $o, $a) {
+            if ($a < 0 && -$a > (float)Db::val('SELECT paid FROM orders WHERE id=? FOR UPDATE', [$id]) + 0.01) throw new UserError('Клієнт заплатив менше, ніж ви повертаєте');
             $acc = Money::account((int)($d['account_id'] ?? 0));
             Db::insert('money', ['account_id' => $acc['id'], 'amount' => $a, 'kind' => 'order', 'category' => $a > 0 ? 'Оплата замовлення' : 'Повернення клієнту', 'order_id' => $id, 'contact_id' => $o['client_id'], 'note' => s($d['note'] ?? ''), 'user_id' => Auth::id(), 'created_at' => now()]);
             self::log($id, ($a > 0 ? 'Оплата ' : 'Повернення коштів ') . money(abs($a)) . ' — ' . $acc['name'], 'pay');

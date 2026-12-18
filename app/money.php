@@ -118,13 +118,14 @@ final class Admin {
         $o['prom'] = array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name'], 'on' => $c['on'], 'token' => $c['token'] ? '••••' . substr($c['token'], -4) : '', 'last' => $c['last'] ?? '', 'error' => $c['error'] ?? ''], $a['prom'] ?? []);
         $o['logo'] = (string)Set::get('logo', '') !== '' ? substr(md5((string)Set::get('logo')), 0, 8) : '';
         $o['msgs'] = Msg::all(); $o['markup'] = Set::get('markup') ?: [];
-        return ['settings' => $o, 'users' => Db::all('SELECT id,name,login,role,perms,active,seen_at,pay_pct,pay_fix,pay_base FROM users ORDER BY active DESC,id'), 'statuses' => array_values(Orders::statuses()), 'accounts' => Money::accounts(),
+        return ['settings' => $o, 'users' => Auth::$u['role'] !== 'owner' ? [] : Db::all("SELECT id,name,login,role,perms,active,seen_at,pay_pct,pay_fix,pay_base,totp<>'' totp FROM users ORDER BY active DESC,id"), 'statuses' => array_values(Orders::statuses()), 'accounts' => Money::accounts(),
             'backups' => Backup::list(), 'update' => Update::info(), 'ro' => RoApi::state(), 'have' => RoFiles::have(), 'cron' => Set::get('cron_last', ''), 'version' => CRM_VERSION, 'php' => PHP_VERSION, 'cron_cmd' => '* * * * * ' . (is_executable(PHP_BINDIR . '/php') ? PHP_BINDIR . '/php' : 'php') . ' ' . dirname(__DIR__) . '/cron.php'];
     }
     static function save(array $d): array {
         Auth::need('settings');
         foreach (self::OPEN as $k) {
             if (!array_key_exists($k, $d)) continue;
+            if ($k === 'gh_repo' && (Auth::$u['role'] !== 'owner' || !preg_match('~^([\w.-]+/[\w.-]+)?$~', (string)$d[$k]))) continue; // звідки беруться оновлення, вирішує власник
             if (in_array($k, self::SECRET, true) && str_starts_with((string)$d[$k], '••••')) continue;
             Set::put($k, is_array($d[$k]) ? array_values(array_filter(array_map(fn($x) => s($x, 80), $d[$k]), fn($x) => $x !== '')) : s($d[$k], 5000));
         }
@@ -142,18 +143,18 @@ final class Admin {
         return self::settings();
     }
     static function user(array $d): array {
-        Auth::need('settings');
+        if (Auth::$u['role'] !== 'owner') throw new UserError('Працівників і їхні права змінює лише власник');
         $id = idOrNull($d['id'] ?? 0);
         $r = ['name' => s($d['name'] ?? '', 120), 'login' => mb_strtolower(s($d['login'] ?? '', 80)), 'role' => ($d['role'] ?? '') === 'owner' ? 'owner' : 'manager', 'perms' => json_encode(array_values(array_intersect(array_keys(Auth::PERMS), (array)($d['perms'] ?? [])))), 'active' => !empty($d['active']) ? 1 : 0];
         if ($r['name'] === '' || $r['login'] === '') throw new UserError('Вкажіть ім’я та логін');
         $me = $id ? Db::one('SELECT * FROM users WHERE id=?', [$id]) : null;
-        if (($r['role'] === 'owner' || ($me['role'] ?? '') === 'owner') && Auth::$u['role'] !== 'owner') throw new UserError('Власника може змінювати лише власник');
         if ($me && $me['role'] === 'owner' && ($r['role'] !== 'owner' || !$r['active']) && (int)Db::val("SELECT COUNT(*) FROM users WHERE role='owner' AND active=1") < 2) throw new UserError('Має лишатися хоча б один власник');
         if (Db::val('SELECT 1 FROM users WHERE login=? AND id<>?', [$r['login'], $id ?? 0])) throw new UserError('Такий логін уже є');
-        if (($pw = (string)($d['pass'] ?? '')) !== '') { if (mb_strlen($pw) < 8) throw new UserError('Пароль має бути не коротший за 8 символів'); $r['pass'] = password_hash($pw, PASSWORD_DEFAULT); }
+        if (($pw = (string)($d['pass'] ?? '')) !== '') { Auth::weak($pw, $r['login']); $r['pass'] = password_hash($pw, PASSWORD_DEFAULT); }
         elseif (!$id) throw new UserError('Вкажіть пароль');
+        if ($me && !empty($d['totp_off'])) $r += ['totp' => '', 'recovery' => null];
         if ($id) Db::update('users', $id, $r); else $id = Db::insert('users', $r);
-        if ($id === Auth::id() && isset($r['pass'])) $_SESSION['ph'] = substr(hash('sha256', $r['pass']), 0, 24);
+        if ($id === Auth::id() && isset($r['pass'])) { session_start(); $_SESSION['ph'] = substr(hash('sha256', $r['pass']), 0, 24); session_write_close(); }
         return ['id' => $id];
     }
     static function status(array $d): array {
@@ -192,7 +193,7 @@ final class Backup {
     }
     static function make(): string {
         @set_time_limit(300);
-        $f = dataDir('backups') . '/crm-' . date('Y-m-d-His') . '.sql.gz';
+        $f = dataDir('backups') . '/crm-' . date('Y-m-d-His') . '-' . bin2hex(random_bytes(6)) . '.sql.gz';
         $g = gzopen("$f.tmp", 'wb6') ?: throw new UserError('Не вдалося записати копію: перевірте права на папку даних');
         gzwrite($g, "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET sql_mode='NO_AUTO_VALUE_ON_ZERO';\n");
         $tables = array_unique(Db::col('SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()'));
@@ -206,7 +207,7 @@ final class Backup {
                 $off += 500;
             } while (count($rows) === 500);
         }
-        gzclose($g); rename("$f.tmp", $f);
+        gzclose($g); @chmod("$f.tmp", 0600); rename("$f.tmp", $f);
         foreach (array_slice(self::list(), 14) as $old) @unlink(dataDir('backups') . '/' . $old['name']);
         return basename($f);
     }

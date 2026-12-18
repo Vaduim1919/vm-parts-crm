@@ -1,5 +1,5 @@
 <?php
-const SCHEMA = 9;
+const SCHEMA = 10;
 /** Приводить базу до версії коду. Пам'ятає кожен виконаний крок, тому обірване оновлення продовжиться з того ж місця. */
 function migrate(): int {
     $has = Db::val("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='settings'");
@@ -17,6 +17,7 @@ function migrate(): int {
             }
             Set::put('schema', $n); $v = $n;
         }
+        if (cfg()) Set::sealAll();
         return $v;
     } finally { Db::val("SELECT RELEASE_LOCK('vmcrm_migrate')"); }
 }

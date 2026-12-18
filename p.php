@@ -2,7 +2,7 @@
 // Сторінка замовлення для клієнта. Відкривається без входу, лише за випадковим посиланням; показує тільки те, що клієнт і так знає.
 try { require __DIR__ . '/app/boot.php'; } catch (Throwable $x) { if (function_exists('logErr')) logErr((string)$x); http_response_code(503); header('Content-Type: text/html; charset=utf-8'); exit('Сторінка тимчасово недоступна, спробуйте за хвилину.'); }
 header("Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-header('X-Robots-Tag: noindex, nofollow'); header('Cache-Control: no-store'); header('Referrer-Policy: no-referrer'); header('X-Content-Type-Options: nosniff'); header('Content-Type: text/html; charset=utf-8');
+Sec::headers(); header('X-Robots-Tag: noindex, nofollow'); header('Cache-Control: no-store'); header('Referrer-Policy: no-referrer'); header('X-Content-Type-Options: nosniff'); header('Content-Type: text/html; charset=utf-8');
 $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES); $S = fn($k) => trim((string)Set::get($k, '')); $k = $_GET['k'] ?? '';
 if (isset($_GET['logo'])) { // логотип магазину, без входу
     $l = $S('logo'); $m = ['png' => 'image/png', 'jpg' => 'image/jpeg', 'webp' => 'image/webp'][pathinfo($l, PATHINFO_EXTENSION)] ?? ''; $f = dataDir('files') . '/' . basename($l);

@@ -96,8 +96,8 @@ final class Counts {
     }
     /** Сканер або артикул + Enter: додає одну штуку. */
     static function scan(array $d): array {
-        $c = self::row((int)($d['id'] ?? 0)); $q = s($d['q'] ?? '', 80); $k = skuN($q); if ($q === '') throw new UserError('Порожній код');
-        $f = Db::all("SELECT id,name,qty FROM products WHERE active=1 AND (barcode=? OR code=? OR (sku_n<>'' AND sku_n=?)) ORDER BY barcode=? DESC,qty>0 DESC LIMIT 3", [$q, $q, $k, $q]);
+        $c = self::row((int)($d['id'] ?? 0)); $q = s($d['q'] ?? '', 80); $k = skuN($q); $own = preg_match('/^29(\d{8})$/', $q, $m) ? (int)$m[1] : 0; if ($q === '') throw new UserError('Порожній код');
+        $f = Db::all("SELECT id,name,qty FROM products WHERE active=1 AND (barcode=? OR code=? OR (sku_n<>'' AND sku_n=?) OR id=?) ORDER BY barcode=? DESC,qty>0 DESC LIMIT 3", [$q, $q, $k, $own, $q]);
         if (!$f) throw new UserError("Не знайдено: $q");
         Db::run('INSERT INTO count_items (count_id,product_id,expected,fact) VALUES (?,?,?,1) ON DUPLICATE KEY UPDATE expected=VALUES(expected),fact=fact+1', [$c['id'], $f[0]['id'], $f[0]['qty']]);
         return ['name' => $f[0]['name'], 'fact' => (float)Db::val('SELECT fact FROM count_items WHERE count_id=? AND product_id=?', [$c['id'], $f[0]['id']])];

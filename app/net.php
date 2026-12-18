@@ -30,6 +30,7 @@ final class NP {
         return $o;
     }
     static function create(array $d): array {
+        if (!Db::val('SELECT GET_LOCK(?,0)', ['vmcrm_ttn_' . (int)($d['id'] ?? 0)])) throw new UserError('ТТН для цього замовлення вже створюється'); // подвійне натискання не створить дві ТТН
         $o = Orders::row((int)$d['id']);
         if ($o['ttn']) throw new UserError('У замовленні вже є ТТН ' . $o['ttn']);
         foreach (['np_sender', 'np_contact', 'np_city_ref', 'np_wh_ref'] as $k) if (!Set::get($k)) throw new UserError('Заповніть відправника в налаштуваннях Нової Пошти');

@@ -1,12 +1,13 @@
 <?php
 // Основа: база, налаштування, сесія, відповіді.
 declare(strict_types=1);
-const CRM_VERSION = '1.7.3';
+const CRM_VERSION = '1.8.0';
 const CRM_NAME = 'VM Parts CRM';
 mb_internal_encoding('UTF-8');
 date_default_timezone_set(in_array('Europe/Kyiv', DateTimeZone::listIdentifiers(), true) ? 'Europe/Kyiv' : 'Europe/Kiev');
 error_reporting(E_ALL);
 ini_set('display_errors', '0');
+ini_set('zend.exception_ignore_args', '1'); // паролі й ключі не потрапляють у журнал помилок
 
 class UserError extends RuntimeException {}
 
@@ -21,7 +22,8 @@ function dataDir(string $sub = ''): string {
     return $d;
 }
 function logErr(string $m): void {
-    @file_put_contents(dataDir() . '/error.log', date('Y-m-d H:i:s') . ' ' . $m . "\n", FILE_APPEND);
+    $f = dataDir() . '/error.log'; if (@filesize($f) > 2e6) @rename($f, "$f.1");
+    @file_put_contents($f, date('Y-m-d H:i:s') . ' ' . $m . "\n", FILE_APPEND);
 }
 function now(): string { return date('Y-m-d H:i:s'); }
 function s($v, int $max = 255): string { return mb_substr(trim((string)($v ?? '')), 0, $max); }
@@ -116,24 +118,34 @@ final class Db {
 }
 
 final class Set {
+    const SECRET = ['np_key', 'tg_token', 'prom', 'ro_key']; // у базі й копіях лежать зашифрованими
     private static ?array $c = null;
     static function all(): array {
-        if (self::$c === null) { self::$c = []; foreach (Db::all('SELECT k,v FROM settings') as $r) self::$c[$r['k']] = json_decode($r['v'], true); }
+        if (self::$c === null) { self::$c = []; foreach (Db::all('SELECT k,v FROM settings') as $r) { $v = json_decode($r['v'], true); if (is_array($v) && isset($v['$enc'])) $v = json_decode((string)Sec::open((string)$v['$enc']), true); self::$c[$r['k']] = $v; } }
         return self::$c;
     }
     static function get(string $k, $def = null) { return self::all()[$k] ?? $def; }
     static function put(string $k, $v): void {
         self::all(); self::$c[$k] = $v;
+        if (in_array($k, self::SECRET, true) && $v && function_exists('openssl_encrypt')) $v = ['$enc' => Sec::seal(json_encode($v, JSON_UNESCAPED_UNICODE))];
+        self::raw($k, $v);
+    }
+    private static function raw(string $k, $v): void {
         Db::run('INSERT INTO settings (k,v) VALUES (?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)', [$k, json_encode($v, JSON_UNESCAPED_UNICODE)]);
     }
+    /** Ключі, що ще лежать відкритим текстом. */
+    static function bare(): array { return array_values(array_filter(self::SECRET, function ($k) { $v = json_decode((string)Db::val('SELECT v FROM settings WHERE k=?', [$k]), true); return $v && !(is_array($v) && isset($v['$enc'])); })); }
+    static function sealAll(): void { foreach (self::bare() as $k) self::put($k, self::get($k)); }
+    /** Старі версії шифру не знають: перед поверненням до них ключі записуються як раніше. */
+    static function unseal(): void { foreach (self::SECRET as $k) if (self::get($k)) self::raw($k, self::get($k)); }
 }
 
 final class Auth {
-    const PERMS = ['money' => 'Каси та гроші', 'profit' => 'Закупівельні ціни та прибуток', 'stock' => 'Склад і приходи', 'reports' => 'Звіти', 'delete' => 'Видалення', 'settings' => 'Налаштування'];
+    const PERMS = ['money' => 'Каси та гроші', 'profit' => 'Закупівельні ціни та прибуток', 'stock' => 'Склад і приходи', 'reports' => 'Звіти', 'delete' => 'Видалення', 'export' => 'Вивантаження клієнтів, товарів і замовлень у файл', 'settings' => 'Налаштування'];
     static ?array $u = null;
     static function start(): void {
         if (session_status() === PHP_SESSION_ACTIVE) return;
-        $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+        $https = Sec::https();
         session_name('vmpartscrm');
         ini_set('session.use_strict_mode', '1');
         ini_set('session.gc_maxlifetime', '2592000');
@@ -147,25 +159,40 @@ final class Auth {
         if (!$id) return null;
         $u = Db::one('SELECT * FROM users WHERE id=? AND active=1', [$id]);
         // зміна пароля закриває всі старі входи
-        if (!$u || !hash_equals(substr(hash('sha256', $u['pass']), 0, 24), (string)($_SESSION['ph'] ?? ''))) return null;
+        if (!$u || !hash_equals(substr(hash('sha256', $u['pass']), 0, 24), (string)($_SESSION['ph'] ?? '')) || (int)($u['sess'] ?? 1) !== (int)($_SESSION['sn'] ?? 1)) return null;
         $u['perms'] = $u['role'] === 'owner' ? array_keys(self::PERMS) : (json_decode($u['perms'] ?: '[]', true) ?: []);
         return self::$u = $u;
     }
     static function id(): ?int { return self::$u['id'] ?? null; }
     static function can(string $p): bool { return self::$u !== null && in_array($p, self::$u['perms'], true); }
     static function need(string $p): void { if (!self::can($p)) throw new UserError('Немає доступу: ' . (self::PERMS[$p] ?? $p)); }
+    /** Повторна перевірка пароля (і коду, якщо він увімкнений) перед важливою дією. */
+    static function confirm(string $pass, ?string $code = null): void {
+        $k = 'u:' . self::id(); if ((int)Db::val('SELECT COUNT(*) FROM login_fails WHERE ip=? AND at>?', [$k, date('Y-m-d H:i:s', time() - 900)]) >= 10) throw new UserError('Забагато спроб. Спробуйте за 15 хвилин.');
+        if (!password_verify($pass, self::$u['pass'])) { Sec::fail($k, ''); throw new UserError('Пароль невірний'); }
+        if ($code !== null && self::$u['totp'] !== '' && !Sec::second(self::$u, $code)) { Sec::fail($k, ''); throw new UserError('Код невірний'); }
+    }
+    static function weak(string $p, string $login): void {
+        if (mb_strlen($p) < 8) throw new UserError('Пароль має бути не коротший за 8 символів');
+        $l = mb_strtolower($p); if (count(array_unique(mb_str_split($l))) < 4 || ($login !== '' && str_contains($l, $login)) || preg_match('/^(\d{1,10}|1?q?2?w?3?e?4?r?5?t?6?y?|qwerty\w*|password\w*|parol\w*|йцукен\w*|пароль\w*|1234567\w*)$/u', $l)) throw new UserError('Такий пароль легко вгадати. Додайте слово, цифри або зробіть довшим; логін у паролі не підходить.');
+    }
     static function login(array $d): array {
-        $ip = $_SERVER['REMOTE_ADDR'] ?? '';
-        Db::run('DELETE FROM login_fails WHERE at < ?', [date('Y-m-d H:i:s', time() - 900)]);
-        if ((int)Db::val('SELECT COUNT(*) FROM login_fails WHERE ip=?', [$ip]) >= 10) throw new UserError('Забагато спроб. Спробуйте за 15 хвилин.');
-        $u = Db::one('SELECT * FROM users WHERE login=? AND active=1', [mb_strtolower(s($d['login'] ?? ''))]);
+        $lg = mb_strtolower(s($d['login'] ?? '', 80));
+        $u = Db::one('SELECT * FROM users WHERE login=? AND active=1', [$lg]); $k = Sec::guard($lg, $u);
         if (!password_verify((string)($d['pass'] ?? ''), $u['pass'] ?? '$2y$10$abcdefghijklmnopqrstuuWz1dQm0u0y0y0y0y0y0y0y0y0y0y0y0')) {
-            Db::insert('login_fails', ['ip' => $ip, 'at' => now()]);
+            Sec::fail($k, $lg); Sec::log('fail', 'Невірний пароль для «' . s($lg, 40) . '»', $u['id'] ?? 0);
             throw new UserError('Невірний логін або пароль');
         }
+        if ($u['totp'] !== '' && !Sec::rescue($u)) {
+            if (trim((string)($d['code'] ?? '')) === '') return ['need' => 'code'];
+            if (!Sec::second($u, (string)$d['code'])) { Sec::fail($k, $lg); Sec::log('fail', 'Невірний код із телефона', (int)$u['id']); throw new UserError('Код невірний або вже використаний. Дочекайтеся наступного.'); }
+        }
+        if (password_needs_rehash($u['pass'], PASSWORD_DEFAULT)) { $u['pass'] = password_hash((string)$d['pass'], PASSWORD_DEFAULT); Db::update('users', $u['id'], ['pass' => $u['pass']]); }
         session_regenerate_id(true);
-        $_SESSION = ['uid' => $u['id'], 'ph' => substr(hash('sha256', $u['pass']), 0, 24), 'csrf' => bin2hex(random_bytes(16))];
-        Db::update('users', $u['id'], ['seen_at' => now()]);
+        $_SESSION = ['uid' => $u['id'], 'ph' => substr(hash('sha256', $u['pass']), 0, 24), 'sn' => (int)$u['sess'], 'csrf' => bin2hex(random_bytes(16))];
+        $new = !Sec::known($u); Sec::remember($u); Db::update('users', $u['id'], ['seen_at' => now()]);
+        Sec::log('login', $new ? 'Вхід із нового пристрою' : 'Вхід', (int)$u['id']);
+        if ($new && $u['seen_at']) { $t = "🔐 Вхід у CRM із нового пристрою\n{$u['name']}, " . Sec::ua() . ', ' . Sec::ip() . "\nЯкщо це не ви, змініть пароль."; register_shutdown_function(function () use ($t) { if (function_exists('fastcgi_finish_request')) fastcgi_finish_request(); TG::send($t); }); }
         return ['csrf' => $_SESSION['csrf']];
     }
 }

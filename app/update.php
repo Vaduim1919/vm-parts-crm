@@ -53,5 +53,5 @@ final class Update {
         $n = self::unpack($tmp); @unlink($tmp);
         return ['version' => $v['version'], 'files' => $n];
     }
-    static function back(): array { self::owner(); $p = glob(dataDir('backups') . '/code-*.zip') ?: []; if (!$p) throw new UserError('Немає збереженої попередньої версії'); usort($p, fn($a, $b) => filemtime($b) <=> filemtime($a)); self::unpack($p[0]); @unlink($p[0]); return ['ok' => true]; }
+    static function back(): array { self::owner(); $p = glob(dataDir('backups') . '/code-*.zip') ?: []; if (!$p) throw new UserError('Немає збереженої попередньої версії'); usort($p, fn($a, $b) => filemtime($b) <=> filemtime($a)); Set::unseal(); self::unpack($p[0]); @unlink($p[0]); return ['ok' => true]; }
 }

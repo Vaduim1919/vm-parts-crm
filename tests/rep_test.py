@@ -1,0 +1,27 @@
+exec(open('/home/claude/t/api_test.py').read().split("A=C('admin'")[0])
+import datetime as D
+A=C('admin','test-pass-1');B=A.j('boot');S={x['code']:x['id'] for x in B['statuses']};acc,acc2=[a['id'] for a in B['accounts']][:2];sup=A.j('contacts.save',name='Пост Р',phone='0671112200',is_supplier=1,is_client=0)['id'];T=D.date.today().isoformat()
+def sql(q): return subprocess.run(['mariadb','crm','-Ne',q],capture_output=True,text=True).stdout.strip()
+a=A.j('products.save',name='Реп А',sku='RP-A',cost=100,price=200)['id']
+r=A.j('purchase.receive',supplier_id=sup,invoice='Н-1',note='тест',date='2026-11-20',lines=[dict(product_id=a,qty=10,price=110,sale=250)],paid=300,account_id=acc);g=A.j('receipts.get',id=r['id']);ok(g['created_at'][:10]=='2026-11-20' and len(g['pays'])==1 and A.j('products.get',id=a)['price']==250,'прихід дата/ціна',g['created_at'])
+A.j('receipts.edit',id=r['id'],invoice='Н-2',date='2026-11-21',supplier_id=B['suppliers'][0]['id'],note='x');ok(sql(f"select contact_id from money where receipt_id={r['id']}")==str(B['suppliers'][0]['id']) and A.j('receipts.get',id=r['id'])['invoice']=='Н-2','зміна постачальника')
+A.j('receipts.edit',id=r['id'],supplier_id=sup);ok(A('receipts.edit',id=r['id'],date='2099-01-01').status_code==422,'майбутнє')
+ok('Прибуткова накладна' in A.s.get(U+f"print.php?t=receipt&id={r['id']}").text,'друк')
+m=A.j('products.match',skus=['rp a','немає','RP-A'])['map'];ok(m['rp a']['id']==a and m['RP-A']['id']==a and 'немає' not in m,'match',m);ok(A.j('products.match',skus=[])['map']=={},'порожньо')
+o=A.j('orders.save',client=dict(name='Клієнт Р',phone='0509990011'),car='Golf 5',items=[dict(product_id=a,name='Реп А',qty=2,price=250,cost=110)])['id'];c=A.j('orders.get',id=o)['client_id']
+A.j('orders.status',id=o,status_id=S['taken']);x=A.j('debts');ok(any(q['id']==o and q['debt']==500 for q in x['owe']) and any(s['id']==sup and s['debt']==800 for s in x['suppliers']),'борги')
+A.j('orders.pay',id=o,amount=500,account_id=acc);A.j('orders.status',id=o,status_id=S['done']);i=A.j('orders.get',id=o)['items'][0]['id'];A.j('orders.return',id=o,rets={i:1},refund=250,account_id=acc,reason='Передумав')
+A.j('contacts.save',id=c,flag='risk',discount=5);A.j('cars.save',contact_id=c,car='Golf 5',vin='wvw zzz1',plate='аа1');A.j('notes.save',id=c,text='Дзвонити після 18');A.j('tasks.save',text='т',contact_id=c)
+k=A.j('contacts.get',id=c);s=k['stat'];ok((s['done'],s['total'],s['profit'],s['debt'],s['returned'])==(1,250,140,0,250),'картка',s);ok(len(k['cars'])==1 and k['cars'][0]['vin']=='WVWZZZ1' and len(k['notes'])==1 and len(k['tasks'])==1 and k['goods'][0]['qty']==1 and len(k['pays'])==2 and k['rets'][0]['reason']=='Передумав','картка 2')
+ok(len(A.j('contacts.list',q='wvwzzz1')['rows'])==1 and len(A.j('contacts.list',flag=['risk'])['rows'])==1,'пошук VIN');z=A.j('orders.get',id=o)['client'];ok(z['flag']=='risk' and z['discount']==5,'позначка в замовленні')
+k=A.j('contacts.get',id=sup);ok(k['sup']=={'total':1100,'debt':800} and k['bought'][0]['cost']==110 and len(k['pays'])==1,'постачальник',k['sup'])
+A.j('money.save',type='supback',contact_id=sup,amount=50,account_id=acc);ok(A.j('contacts.get',id=sup)['sup']['debt']==850,'supback')
+f=A.j('reports.flow',**{'from':'2026-01-01','to':T});ok(all(abs(x['end0']-y['balance'])<.01 for x in f['accounts'] for y in A.j('boot')['accounts'] if x['id']==y['id']),'залишки кас');tot=sum(x['total'] for x in f['in'])-sum(x['total'] for x in f['out']);ok(abs(tot-sum(x['end0']-x['start0'] for x in f['accounts']))<.01,'сходиться',tot)
+t=A.j('reports.returns');ok(t['sum']['total']==250 and t['reasons'][0]['name']=='Передумав' and len(t['rows'])==1,'повернення');A.j('orders.return',id=o,rets={i:0});ok(A.j('reports.returns')['sum']['total']==0 and A.j('reports.returns')['reasons']==[],'відкат');
+A.j('reports.stock',days=90);sql(f"update receipts set created_at='2026-01-01' where id={r['id']}");sql("update orders set created_at='2026-01-02' where id=%d"%o);ok(any(d['id']==a for d in A.j('reports.stock',days=90)['dead']),'неліквід')
+s=A.j('reports');ok('prev' in s and s['prev']['from'][:7]=='2026-11' and 'clients' in s,'prev',s['prev']);w=A.j('reports',**{'from':'2026-12-11','to':'2026-12-17'})['prev'];ok((w['from'],w['to'])==('2026-12-04','2026-12-10'),'тиждень',w);w=A.j('reports',**{'from':'2026-03-01','to':'2026-03-31'})['prev'];ok((w['from'],w['to'])==('2026-02-01','2026-02-28'),'місяць',w)
+e=A.j('money.save',type='out',account_id=acc,amount=10,category='Пальне')['id'];A.j('money.edit',id=e,category='Реклама',note='н',created_at='2026-12-01');q=[m for m in A.j('money.list')['rows'] if m['id']==e][0];ok((q['category'],q['note'],q['created_at'][:10],q['amount'])==('Реклама','н','2026-12-01',-10),'зміна операції')
+tr=A.j('money.save',type='transfer',account_id=acc,to_id=acc2,amount=5)['id'];A.j('money.edit',id=tr,note='пара');ok(sql("select count(*) from money where note='пара'")=='2','пара')
+M=C('max','manager-1');ok(all(M(x).status_code==422 for x in('reports.flow','reports.returns','reports.stock','debts')) and M('money.edit',id=e,note='z').status_code==422,'доступ');k=M.j('contacts.get',id=c);ok('profit' not in k['stat'] and 'sup' not in M.j('contacts.get',id=sup),'без прибутку')
+A.j('settings.save',ret_reasons=['А','Б']);ok(A.j('boot')['reasons']==['А','Б'],'причини')
+print('звіти: пройдено',N[0],'не пройдено',N[1])

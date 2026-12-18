@@ -1,0 +1,17 @@
+<?php
+// Етикетки зі штрихкодом: p=12:3,15:1 (товар:кількість) або r=ID приходу.
+$e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES); $want = [];
+if ($r = (int)($_GET['r'] ?? 0)) { if (!Auth::can('stock')) { http_response_code(403); exit('Немає доступу'); } foreach (Db::all('SELECT product_id,SUM(qty) qty FROM receipt_items WHERE receipt_id=? GROUP BY product_id ORDER BY MIN(id)', [$r]) as $x) $want[(int)$x['product_id']] = (int)ceil($x['qty']); }
+else foreach (array_slice(explode(',', (string)($_GET['p'] ?? '')), 0, 300) as $x) { [$a, $b] = array_map('intval', explode(':', $x . ':1')); if ($a > 0) $want[$a] = $b; }
+$SZ = ['58x40' => [58, 40], '58x30' => [58, 30], '40x25' => [40, 25]]; $z = isset($SZ[$_GET['z'] ?? '']) ? $_GET['z'] : '58x40'; [$w, $h] = $SZ[$z]; $price = !empty($_GET['price']);
+$P = $want ? array_column(Db::all('SELECT id,name,sku,barcode,place,price FROM products WHERE id IN(' . Db::in($want) . ')', array_keys($want)), null, 'id') : []; $L = []; $left = 500;
+foreach ($want as $id => $n) if (isset($P[$id])) for ($i = 0, $n = min(max(0, $n), $left); $i < $n; $i++, $left--) $L[] = $P[$id];
+$sm = $h <= 25; $mid = $h === 30;
+?><!DOCTYPE html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Етикетки</title><style>
+@page{size:<?= $w ?>mm <?= $h ?>mm;margin:0}*{box-sizing:border-box}body{margin:0;font:400 <?= $sm ? 6.5 : 8 ?>pt/1.2 "Segoe UI",Arial,sans-serif;color:#000;background:#fff}
+.l{width:<?= $w ?>mm;height:<?= $h ?>mm;padding:<?= $sm ? '1.2mm 1.6mm' : '2mm 2.5mm' ?>;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;break-after:page;break-inside:avoid}.l:last-child{break-after:auto}
+.n{font-weight:600;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:<?= $sm || $mid ? 2 : 3 ?>;overflow:hidden}.m{display:flex;justify-content:space-between;align-items:baseline;gap:2mm;white-space:nowrap}.m span{overflow:hidden;text-overflow:ellipsis}.m b{font-size:<?= $sm ? 9 : 13 ?>pt}svg{display:block;width:100%;height:<?= $sm ? 9 : ($mid ? 10 : 14) ?>mm}.c{text-align:center;font-size:<?= $sm ? 6 : 7 ?>pt;letter-spacing:.4pt}
+@media screen{body{background:#eee;padding:16px;display:flex;flex-wrap:wrap;gap:12px;font-size:<?= $sm ? 6.5 : 8 ?>pt}.l{background:#fff;box-shadow:0 1px 4px #0003}.bar{flex:1 0 100%;font-size:12pt;display:flex;gap:14px;align-items:center;flex-wrap:wrap}.bar button{font:inherit;padding:8px 18px;cursor:pointer}}@media print{.bar{display:none}}
+</style></head><body><div class="bar"><button id="pr">Друкувати</button><span>Етикеток: <?= count($L) ?>, розмір <?= $w ?>×<?= $h ?> мм. У вікні друку виберіть принтер етикеток, поля «Немає».</span></div>
+<?php if (!$L): ?><p>Немає товарів для друку.</p><?php endif; foreach ($L as $p): $c = preg_match('/^[\x21-\x7e]{3,30}$/', $p['barcode']) ? $p['barcode'] : '29' . str_pad((string)$p['id'], 8, '0', STR_PAD_LEFT); ?><div class="l"><div class="n"><?= $e($p['name']) ?></div><div><div class="m"><span><?= $e($p['sku']) ?><?= $p['place'] !== '' ? ' ' . $e("[{$p['place']}]") : '' ?></span><?php if ($price && $p['price'] > 0): ?><b><?= $e(money($p['price'])) ?></b><?php endif ?></div><svg data-c="<?= $e($c) ?>" preserveAspectRatio="none"></svg><div class="c"><?= $e($c) ?></div></div></div>
+<?php endforeach ?><script src="assets/vendor/jsbarcode.js"></script><script src="assets/print.js?v=<?= filemtime(dirname(__DIR__) . "/assets/print.js") ?>"></script></body></html>

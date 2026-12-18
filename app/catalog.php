@@ -127,6 +127,7 @@ final class Products {
         }
         $k = skuN($q); $x = '(' . implode(' AND ', $w) . ')';
         if (strlen($k) > 2) { $x = "($x OR p.sku_n LIKE ?)"; $p[] = like($k); }
+        if (preg_match('/^29(\d{8})$/', trim($q), $m)) { $x = "($x OR p.id=?)"; $p[] = (int)$m[1]; } // код з нашої етикетки
         return $x;
     }
     private static function hide(array $r): array { if (!Auth::can('profit')) unset($r['cost']); return $r; }

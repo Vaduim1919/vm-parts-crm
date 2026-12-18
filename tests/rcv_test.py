@@ -1,0 +1,18 @@
+exec(open('/home/claude/t/api_test.py').read().split("A=C('admin'")[0])
+A=C('admin','test-pass-1');B=A.j('boot');sup=B['suppliers'];S={x['code']:x['id'] for x in B['statuses']}
+o=A.j('orders.save',client=dict(name='Прихід Тест',phone='0501110099'),items=[dict(name='Товар А',sku='RCV-A',qty=2,price=300)])['id']
+g=A.j('orders.get',id=o);cid=g['client_id'];c=A.j('contacts.get',id=cid);ok(len(c['needs'])==1 and [x['id'] for x in c['active']]==[o],'needs',c['needs'])
+r=A.j('purchase.receive',supplier_id=sup[0]['id'],lines=[dict(item_id=c['needs'][0]['id'],product_id=c['needs'][0]['product_id'],qty=3,price=200),dict(name='Товар Б',sku='RCV-B',qty=1,price=50,sale=90,to_order=o),dict(name='Товар В',sku='RCV-C',qty=4,price=10,to_order='')])
+g=A.j('orders.get',id=o);I=g['items'];ok([i['buy'] for i in I]==['got','got'] and g['total']==690 and g['cost']==450 and g['profit']==240 and I[1]['supplier_id']==sup[0]['id'],'замовлення',[(i['name'],i['buy'],i['price'],i['cost']) for i in I]+[g['total'],g['cost']])
+ok(A.j('receipts.get',id=r['id'])['total']==690,'сума приходу');ok(A.j('contacts.get',id=cid)['needs']==[],'порожньо')
+A.j('orders.next',id=o,**{'from':'new'});st=A.j('orders.get',id=o)['status_id'];ok(st==S['pack'],'у відправку')
+q=lambda s:A.j('products.list',q=s)['rows'][0];ok((q('RCV-A')['qty'],q('RCV-B')['qty'],q('RCV-C')['qty'])==(3,1,4),'склад')
+A.j('orders.status',id=o,status_id=S['sent']);ok((q('RCV-A')['qty'],q('RCV-B')['qty'])==(1,0),'списано')
+ok(A('purchase.receive',lines=[dict(name='Г',sku='RCV-G',qty=1,price=1,to_order=o)]).status_code==422 and A.j('products.list',q='RCV-G')['rows']==[],'відправлене')
+ok(A('orders.save',**{**g,'client':g['client']}).status_code==422,'версія: чужі зміни не затерто')
+M=C('max','manager-1');o2=A.j('orders.save',client=dict(name='П',phone='0501110098'),items=[dict(name='Товар Д',sku='RCV-D',qty=1,price=30)])['id'];M.j('purchase.receive',lines=[dict(name='Товар Е',sku='RCV-E',qty=1,sale=40,to_order=o2)]);x=M.j('orders.get',id=o2);ok(x['total']==70 and 'cost' not in x['items'][0],'працівник');ok(all('cost' not in n for n in M.j('contacts.get',id=x['client_id'])['needs']),'без цін')
+r=A.j('orders.link',id=o2)['k'];ok(len(r)==32 and A.j('orders.link',id=o2)['k']==r,'link');g=lambda k:R.get(U+'p.php',params={'k':k})
+for s in S.values(): A('orders.status',id=o2,status_id=s);h=g(r);ok(h.status_code==200 and '>70,00 ₴' in h.text.replace('\xa0',' ') and 'Warning' not in h.text,'page %s'%s)
+ok(g('').status_code==404 and g('x'*32).status_code==404 and R.get(U+'p.php?k[]=1').status_code==404,'404')
+ok(A('purchase.receive',lines=[dict(name='Ж',qty=1,price=5,to_order=A.j('orders.save',client=dict(name='П',phone='0501110097'),items=[dict(name='Т',qty=1,price=5)])['id'])]).status_code==422,'ціна продажу')
+print('прихід: пройдено',N[0],'не пройдено',N[1])
