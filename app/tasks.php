@@ -40,7 +40,7 @@ final class Find {
         $q = s($q, 80); if (mb_strlen($q) < 2) return []; $o = [];
         $L = Orders::list(['q' => $q])['rows']; $d = preg_replace('/\D/', '', $q);
         usort($L, fn($a, $b) => ((string)$b['num'] === $d || $b['ttn'] === $d) <=> ((string)$a['num'] === $d || $a['ttn'] === $d)); // точний номер першим
-        foreach (array_slice($L, 0, 6) as $r) $o[] = ['t' => 'o', 'id' => $r['id'], 'name' => "№{$r['num']} " . $r['client'], 'sub' => $r['item'] ?? '', 'sum' => $r['total'], 'status_id' => $r['status_id']];
+        foreach (array_slice($L, 0, 6) as $r) $o[] = ['t' => 'o', 'id' => $r['id'], 'name' => "№{$r['num']} " . $r['client'], 'sub' => $r['item'] ?? '', 'sum' => $r['total'], 'status_id' => $r['status_id'], 'x' => strlen($d) > 0 && ((string)$r['num'] === $d || $r['ttn'] === $d) && preg_match('/^[\d\s№A-ZА-Я-]+$/u', $q)];
         foreach (array_slice(Contacts::suggest(['q' => $q]), 0, 5) as $r) $o[] = ['t' => 'c', 'id' => $r['id'], 'name' => $r['name'], 'sub' => trim($r['phone'] . ' ' . $r['city'])];
         foreach (array_slice(Products::suggest(['q' => $q]), 0, 6) as $r) $o[] = ['t' => 'p', 'id' => $r['id'], 'name' => $r['name'], 'sub' => $r['sku'], 'sum' => $r['price'], 'qty' => $r['qty'] - $r['reserved']];
         return $o;

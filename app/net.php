@@ -49,8 +49,9 @@ final class NP {
         if ($cod > 0) { if (Set::get('np_cod') === 'control') $p['AfterpaymentOnGoodsCost'] = (string)$cod; else $p['BackwardDeliveryData'] = [['PayerType' => 'Recipient', 'CargoType' => 'Money', 'RedeliveryString' => (string)$cod]]; }
         $t = self::call('InternetDocument', 'save', $p)[0] ?? [];
         if (empty($t['IntDocNumber'])) throw new UserError('Нова Пошта не повернула номер ТТН');
-        Db::update('orders', (int)$o['id'], ['ttn' => $t['IntDocNumber'], 'ttn_ref' => $t['Ref'] ?? '', 'track_code' => 1, 'track_text' => 'ТТН створено', 'ship_city_ref' => $city, 'ship_wh_ref' => $wh, 'ver' => $o['ver'] + 1, 'updated_at' => now()]);
+        Db::update('orders', (int)$o['id'], ['ttn' => $t['IntDocNumber'], 'ttn_ref' => $t['Ref'] ?? '', 'np_reg' => '', 'track_code' => 1, 'track_text' => 'ТТН створено', 'ship_city_ref' => $city, 'ship_wh_ref' => $wh, 'ver' => $o['ver'] + 1, 'updated_at' => now()]);
         Orders::log((int)$o['id'], "Створено ТТН {$t['IntDocNumber']}, доставка " . money($t['CostOnSite'] ?? 0));
+        Ship::learn((int)$o['id'], [$w, $l, $b, $h]);
         Prom::sendTtn((int)$o['id']);
         return ['ttn' => $t['IntDocNumber'], 'price' => (float)($t['CostOnSite'] ?? 0), 'date' => $t['EstimatedDeliveryDate'] ?? ''];
     }
@@ -61,15 +62,6 @@ final class NP {
         Db::update('orders', $id, ['ttn' => '', 'ttn_ref' => '', 'track_code' => null, 'track_text' => '', 'ver' => $o['ver'] + 1]);
         Orders::log($id, "Видалено ТТН {$o['ttn']}");
         return ['id' => $id];
-    }
-    static function label(int $id): void {
-        $o = Orders::row($id); $k = Set::get('np_key', '');
-        if (!$o['ttn'] || !$k) throw new UserError('Немає ТТН або ключа Нової Пошти');
-        $c = curl_init('https://my.novaposhta.ua/orders/printMarking100x100/orders[]/' . rawurlencode($o['ttn']) . '/type/pdf/apiKey/' . rawurlencode($k));
-        curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => true, CURLOPT_TIMEOUT => 25]);
-        $r = (string)curl_exec($c);
-        if (!str_starts_with($r, '%PDF')) throw new UserError('Нова Пошта не віддала наліпку. Роздрукуйте її в кабінеті.');
-        header('Content-Type: application/pdf'); header("Content-Disposition: inline; filename=\"ttn-{$o['ttn']}.pdf\""); echo $r;
     }
     /** Статус посилки → статус замовлення. */
     static function target(int $c): ?string {
@@ -181,6 +173,7 @@ final class Prom {
         $id = Orders::save($d)['id'];
         Db::update('orders', $id, ['manager_id' => null]);
         if (!empty($o['cpa_commission']['amount'])) { Db::update('orders', $id, ['fee' => self::sum($o['cpa_commission']['amount'])]); Orders::recalc($id); }
+        if ($d['ship'] === 'np' && Set::get('np_key')) try { Ship::resolve($id); } catch (Throwable $e) { if (!$e instanceof UserError) logErr('resolve ' . $e); } // адреса готова до того, як ви відкриєте замовлення
         if (Set::get('prom_ack') === '1' && $st === 'pending') try { self::api($c, 'orders/set_status', ['status' => 'received', 'ids' => [(int)$o['id']]]); } catch (UserError $e) { Orders::log($id, $e->getMessage()); }
         if (Set::get('tg_orders', '1') === '1') TG::send("🛒 Нове замовлення №" . Orders::row($id)['num'] . " ({$c['name']})\n" . $d['client']['name'] . ', ' . phoneF($d['client']['phone']) . "\n" . implode("\n", array_map(fn($i) => "• {$i['name']} × {$i['qty']}", $d['items'])) . "\n" . money(Orders::row($id)['total']));
         return true;
@@ -212,7 +205,7 @@ final class Prom {
         $dn = mb_strtolower((string)($o['delivery_option']['name'] ?? '')); $pn = mb_strtolower((string)($o['payment_option']['name'] ?? ''));
         $ship = str_contains($dn, 'укр') ? 'ukr' : (str_contains($dn, 'самов') ? 'pickup' : (str_contains($dn, 'нов') || $dn === '' ? 'np' : 'other'));
         $pay = str_contains($pn, 'пром') || str_contains($pn, 'prom') ? 'prom' : (str_contains($pn, 'наклад') || str_contains($pn, 'налож') || str_contains($pn, 'післяпл') ? 'cod' : (str_contains($pn, 'готів') ? 'cash' : (str_contains($pn, 'рахун') || str_contains($pn, 'карт') ? 'fop' : 'cod')));
-        $adr = s($o['delivery_address'] ?? ''); $parts = array_map('trim', explode(',', $adr, 2));
+        $adr = s($o['delivery_address'] ?? ''); $parts = preg_match('/^((?:[^,(]|\([^)]*\))+),\s*(.+)$/us', $adr, $pm) ? [trim($pm[1]), $pm[2]] : [$adr]; // кома в дужках місто не розриває
         $t = strtotime((string)($o['date_created'] ?? ''));
         return ['client' => ['name' => trim(($o['client_first_name'] ?? '') . ' ' . ($o['client_last_name'] ?? '')), 'phone' => $o['phone'] ?? ''], 'items' => $items, 'source' => $c['name'], 'ext_cab' => $c['id'], 'ext_id' => (string)$o['id'],
             'ship' => $ship, 'pay' => $pay, 'ship_city' => count($parts) === 2 ? $parts[0] : '', 'ship_wh' => $parts[1] ?? $adr, 'ship_wh_ref' => s($o['delivery_provider_data']['recipient_warehouse_id'] ?? '', 40), 'ttn' => s($o['delivery_provider_data']['declaration_number'] ?? '', 40),

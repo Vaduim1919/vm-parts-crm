@@ -39,7 +39,7 @@ const st = id => B.statuses.find(s => +s.id === +id) || {name: '?', color: '#888
 const code = c => B.statuses.find(s => s.code === c);
 
 let setToast = () => {};
-const say = (t, bad) => setToast({t, bad, k: Math.random()});
+const say = (t, bad, undo) => setToast({t, bad, undo, k: Math.random()});
 const fail = e => say(e.message, true);
 /** Кнопка, яка сама блокується, поки дія триває. */
 function Btn({on, cls = '', children, ...x}) {
@@ -56,6 +56,11 @@ const srcO = v => [...new Set([...B.sources, ...(v ? [v] : [])])].map(s => [s, s
 const srcF = () => [...new Set([...B.sources, ...(B.srcs || [])])].map(s => [s, s]).concat([['-', 'Не вказано']]);
 
 const X = ({on}) => html`<button type="button" class="b q ic" aria-label="Закрити" onClick=${on}><svg width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l12 12M16 4L4 16"/></svg></button>`;
+/** Сусідні замовлення з того списку, звідки відкрили картку. */
+let SEQ = [];
+const openO = (id, list) => { SEQ = (list || []).map(Number); location.hash = 'o' + id; };
+/** Зміну статусу можна повернути одразу з повідомлення. */
+const undoSt = (id, was) => async () => { await api('orders.status', {id, status_id: was}); say('Повернуто'); changed(); };
 const stack = [];
 addEventListener('keydown', e => { if (e.key === 'Escape' && stack.length) { e.preventDefault(); stack[stack.length - 1](); } });
 function useEsc(f) { const r = useRef(f); r.current = f; useEffect(() => { const g = () => r.current(); stack.push(g); return () => stack.splice(stack.indexOf(g), 1); }, []); }
@@ -74,8 +79,8 @@ function Asker() {
 }
 function Toast() {
   const [t, s] = useState(null); setToast = s;
-  useEffect(() => { if (t) { const i = setTimeout(() => s(null), t.bad ? 7000 : 3000); return () => clearTimeout(i); } }, [t]);
-  return t && html`<div class=${'toast' + (t.bad ? ' bad' : '')} role="status" onClick=${() => s(null)}>${t.t}</div>`;
+  useEffect(() => { if (t) { const i = setTimeout(() => s(null), t.bad || t.undo ? 7000 : 3000); return () => clearTimeout(i); } }, [t]);
+  return t && html`<div class=${'toast' + (t.bad ? ' bad' : '')} role="status" onClick=${() => s(null)}>${t.t}${t.undo && html`<button type="button" onClick=${async e => { e.stopPropagation(); s(null); try { await t.undo(); } catch (er) { fail(er); } }}>Повернути</button>`}</div>`;
 }
 /** Пошук із підказками: друкуєш — вибираєш стрілками або мишкою. */
 function Sug({v, on, load, pick, item, min = 2, enter, foot, ...x}) {

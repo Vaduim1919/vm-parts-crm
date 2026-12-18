@@ -1,8 +1,10 @@
+import sys;sys.path.insert(0,'/home/claude/t');import np_geo
 import json,re
 from http.server import *
 LOG=[];TR={};ORD=[];RO={'n':130}
 DOCS=[]
 LIM=[]
+CNT=[0]
 class H(BaseHTTPRequestHandler):
     def log_message(s,*a):pass
     def r(s,o,c=200):
@@ -36,6 +38,8 @@ class H(BaseHTTPRequestHandler):
                 L=[i for i in range(1,N+1) if i%3==0]
                 return page(len(L)+1,lambda k:{'id':k,'amount':'%d.00'%(100+L[k-1]),'direction':'income','created_at':'2026-11-29T10:00:00Z','client':{'id':5000+L[k-1]},'related_document':{'id':8000+L[k-1],'type':'order'},'category':{'id':1,'title':'Оплата'}} if k<=len(L) else {'id':99999,'amount':'500.00','direction':'expense','created_at':'2026-11-29T10:00:00Z','category':{'id':5,'title':'Реклама'},'description':'fb'})
             return s.r({'data':[],'count':0})
+        if '/type/pdf/' in s.path:
+            LOG.append([s.path,{}]);b=b'%PDF-1.4 test';s.send_response(200);s.send_header('Content-Length',str(len(b)));s.end_headers();s.wfile.write(b);return
         if s.path.startswith('/gh/'):
             import os
             f='/tmp/gh'+s.path.split('?')[0][3:].split('/main',1)[1]
@@ -47,20 +51,25 @@ class H(BaseHTTPRequestHandler):
         if s.path=='/_lim': LIM[:]=[1]*b['n']; return s.r({})
         if s.path=='/_docs': DOCS[:]=b; return s.r({})
         if s.path=='/_tr': TR.update(b); return s.r({})
+        if s.path=='/_cnt': CNT[0]=0; return s.r({})
         if s.path=='/_ord': ORD[:]=b; return s.r({})
         LOG.append([s.path,b])
         if 'sendMessage' in s.path or 'orders/set_status' in s.path or 'save_declaration' in s.path: return s.r({'ok':True,'status':'success'})
         m=b['calledMethod'];p=b['methodProperties'];d=[]
         if b['apiKey']!='npkey': return s.r({'success':False,'errors':['API key is wrong'],'data':[]})
         if m=='searchSettlements': d=[{'Addresses':[{'Present':'м. Вінниця, Вінницька обл.','DeliveryCity':'city-vn'},{'Present':'м. Харків','DeliveryCity':'city-kh'}]}]
-        if m=='getWarehouses': d=[{'Ref':'wh1','Description':'Відділення №1: вул. Тестова, 1','CategoryOfWarehouse':'Branch'},{'Ref':'pm1','Description':'Поштомат №26701','CategoryOfWarehouse':'Postomat'}]
+        if m=='searchSettlements' and p['CityName']!='Вінниця' and p.get('Limit')=='50': d=[{'Addresses':np_geo.cities(p['CityName'])}]
+        if m=='getWarehouses' and p.get('Limit') in('1','200'): d=np_geo.whs(p)
+        elif m=='getWarehouses': d=[{'Ref':'wh1','Description':'Відділення №1: вул. Тестова, 1','CategoryOfWarehouse':'Branch'},{'Ref':'pm1','Description':'Поштомат №26701','CategoryOfWarehouse':'Postomat'}]
         if m=='getCounterparties': d=[{'Ref':'snd','Description':'Приватна особа'}]
         if m=='getCounterpartyContactPersons': d=[{'Ref':'cnt','Phones':'380631112233','Description':'Тест Тестович'}]
         if b['modelName']=='Counterparty' and m=='save': d=[{'Ref':'rcp','ContactPerson':{'data':[{'Ref':'rcpc'}]}}]
-        if b['modelName']=='InternetDocument' and m=='save': d=[{'Ref':'ttnref','CostOnSite':85,'IntDocNumber':'20451000000001','EstimatedDeliveryDate':'20.12.2026'}]
+        if b['modelName']=='InternetDocument' and m=='save' and p['RecipientsPhone'].endswith('0000'): return s.r({'success':False,'data':[],'errors':['Телефон отримувача невірний']})
+        if b['modelName']=='InternetDocument' and m=='save': CNT[0]+=1;d=[{'Ref':'ttnref' if CNT[0]<2 else 'ttnref%d'%CNT[0],'CostOnSite':85,'IntDocNumber':'204510000%05d'%CNT[0],'EstimatedDeliveryDate':'20.12.2026'}]
         if m=='getDocumentList' and LIM:
             LIM.pop(); return s.r({'success':False,'data':[],'errors':['To many requests']})
         if m=='getDocumentList': d=DOCS if (p['Page']=='1' and p['DateTimeFrom'].endswith('12.2026')) else []
+        if m=='insertDocuments': d=[{'Ref':'reg-ref-1','Number':'105-00012345','Errors':[],'Warnings':[]}]
         if m=='delete': d=[{'Ref':'ttnref'}]
         if m=='getStatusDocuments': d=[(lambda v:{'Number':x['DocumentNumber'],'StatusCode':str(v if not isinstance(v,dict) else v['StatusCode']),'Status':'Статус','ActualDeliveryDate':'2026-12-10 10:00:00',**(v if isinstance(v,dict) else {})})(TR.get(x['DocumentNumber'],1)) for x in p['Documents']]
         s.r({'success':True,'data':d,'errors':[]})

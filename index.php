@@ -18,5 +18,5 @@ $v = fn($f) => "assets/$f?v=" . filemtime(__DIR__ . "/assets/$f");
 <script src="<?= $v('theme.js') ?>"></script>
 </head>
 <body><div id="app"></div>
-<?php foreach (['vendor/preact-htm.js', 'vendor/sortable.js', 'vendor/qrcode.js', 'ui.js', 'order.js', 'pages.js', 'settings.js', 'app.js'] as $f) echo '<script src="' . $v($f) . "\"></script>\n"; ?>
+<?php foreach (['vendor/preact-htm.js', 'vendor/sortable.js', 'vendor/qrcode.js', 'ui.js', 'order.js', 'ship.js', 'pages.js', 'settings.js', 'app.js'] as $f) echo '<script src="' . $v($f) . "\"></script>\n"; ?>
 </body></html>

@@ -18,7 +18,7 @@ try {
     Sec::headers();
     if ($a === 'login') { if (!$post || ($_SERVER['HTTP_X_CRM'] ?? '') !== '1') throw new UserError('Невірний запит'); out(Auth::login($d)); }
     if (!Auth::user()) out(['error' => 'Увійдіть', 'auth' => true], 401);
-    $get = ['export', 'file', 'label', 'backup.get'];
+    $get = ['export', 'file', 'label', 'registry', 'backup.get'];
     if (!in_array($a, $get, true)) {
         if (!$post) out(['error' => 'Невірний запит'], 405);
         if ($a !== 'boot' && !hash_equals($_SESSION['csrf'] ?? '', $_SERVER['HTTP_X_CRM'] ?? '')) out(['error' => 'Сторінка застаріла, оновіть її'], 403);
@@ -78,7 +78,8 @@ try {
         'logo.delete' => $P('settings', function () { if ($old = (string)Set::get('logo', '')) @unlink(dataDir('files') . '/' . basename($old)); Set::put('logo', ''); return ['ok' => true]; }),
         'files.delete' => function () use ($id) { $f = Db::one('SELECT * FROM files WHERE id=?', [$id]) ?? throw new UserError('Файл не знайдено'); if ((int)$f['user_id'] !== Auth::id()) Auth::need('delete'); @unlink(dataDir('files') . '/' . $f['path']); Db::run('DELETE FROM files WHERE id=?', [$id]); return ['id' => (int)$f['order_id']]; },
         'file' => function () use ($id) { $f = Db::one('SELECT * FROM files WHERE id=?', [$id]) ?? throw new UserError('Файл не знайдено'); header('Content-Type: ' . $f['mime']); header('X-Content-Type-Options: nosniff'); header('Content-Security-Policy: sandbox'); header('Content-Disposition: inline; filename*=UTF-8\'\'' . rawurlencode($f['name'])); readfile(dataDir('files') . '/' . $f['path']); exit; },
-        'label' => function () use ($id) { NP::label($id); exit; },
+        'label' => function () use ($id, $d) { Ship::labels($id ? (string)$id : (string)($d['ids'] ?? '')); }, 'registry' => function () use ($d) { Ship::sheet((string)($d['ref'] ?? '')); },
+        'ship.list' => fn() => Ship::list(), 'np.resolve' => fn() => Ship::resolve($id), 'np.parse' => fn() => Ship::parse(s($d['text'] ?? '', 400)), 'np.registry' => fn() => Ship::registry($d),
         'backup.get' => $P('settings', function () use ($d) { if (Auth::$u['role'] !== 'owner') throw new UserError('Копії може завантажувати лише власник'); $n = basename((string)($d['name'] ?? '')); $p = dataDir('backups') . "/$n"; if (!preg_match('/^crm-[\da-f-]+\.sql\.gz$/', $n) || !is_file($p)) throw new UserError('Копію не знайдено'); header('Content-Type: application/gzip'); header("Content-Disposition: attachment; filename=\"$n\""); header('Content-Length: ' . filesize($p)); readfile($p); exit; }),
         'export' => function () use ($d) {
             Auth::need('export');

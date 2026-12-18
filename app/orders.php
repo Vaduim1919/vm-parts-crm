@@ -4,6 +4,8 @@ final class Orders {
     const SHIP = ['np' => 'Нова Пошта', 'ukr' => 'Укрпошта', 'pickup' => 'Самовивіз', 'other' => 'Інше'];
     const PAY = ['cod' => 'Накладений платіж', 'fop' => 'На рахунок ФОП', 'prom' => 'Пром-оплата', 'cash' => 'Готівка', 'card' => 'На картку'];
     private static array $st = [];
+    /** Незакриті замовлення з RO App, старші за місяць: їх видно окремо, щоб не ховали сьогоднішню роботу. */
+    const OLD = "o.legacy=1 AND o.created_at<NOW()-INTERVAL 30 DAY AND s.stage IN('new','work','ship')";
 
     static function statuses(): array {
         if (!self::$st) foreach (Db::all('SELECT * FROM statuses ORDER BY sort,id') as $r) self::$st[$r['id']] = $r;
@@ -48,6 +50,7 @@ final class Orders {
             case 'stuck': $w[] = "s.code='arrived' AND COALESCE(o.arrived_at,o.status_at)<?"; $p[] = date('Y-m-d H:i:s', time() - $days * 86400); break;
             case 'debt': $w[] = "s.stage IN('ship','done') AND o.total>o.paid"; break;
             case 'alert': $w[] = "o.alert<>''"; break;
+            case 'old': $w[] = self::OLD; break;
             case 'nottn': $w[] = "s.code='sent' AND o.ship IN('np','ukr') AND o.ttn=''"; break;
         }
         return [implode(' AND ', $w), $p];
@@ -57,7 +60,7 @@ final class Orders {
     const FROM = ' FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=o.client_id ';
 
     static function board(array $f): array {
-        [$w, $p] = self::where($f);
+        [$w, $p] = self::where($f); if (($f['focus'] ?? '') !== 'old' && s($f['q'] ?? '') === '') $w .= ' AND NOT (' . self::OLD . ')';
         $out = [];
         $sum = [];
         foreach (Db::all('SELECT o.status_id, COUNT(*) n, SUM(o.total) total' . self::FROM . "WHERE $w AND s.on_board=1 GROUP BY o.status_id", $p) as $r) $sum[$r['status_id']] = $r;
@@ -74,8 +77,8 @@ final class Orders {
     }
     static function focus(): array {
         $r = [];
-        foreach (['stuck', 'nottn', 'alert', 'debt'] as $k) {
-            [$w, $p] = self::where(['focus' => $k]);
+        foreach (['stuck', 'nottn', 'alert', 'debt', 'old'] as $k) {
+            [$w, $p] = self::where(['focus' => $k]); if ($k !== 'old') $w .= ' AND NOT (' . self::OLD . ')';
             $r[$k] = Db::one('SELECT COUNT(*) n, COALESCE(SUM(o.total-o.paid),0) sum' . self::FROM . "WHERE $w", $p);
         }
         return $r;

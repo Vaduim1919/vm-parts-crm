@@ -14,7 +14,7 @@ class C:
         r=s(a,**d)
         if r.status_code!=200: print('ERR',a,r.status_code,r.text[:300]); ok(False,a)
         return r.json()
-A=C('admin','test-pass-1');ok(A.ok,'login');ok(not C('admin','bad').ok,'bad login')
+A=C('admin','test-pass-1');R.post(M+'_cnt',json=[]);ok(A.ok,'login');ok(not C('admin','bad').ok,'bad login')
 b=A.j('boot');S={x['code']:x['id'] for x in b['statuses']};acc={a['name']:a['id'] for a in b['accounts']};cash,fop=acc['Готівка'],acc['Рахунок ФОП']
 ok(R.post(U+'api.php?a=boot',json={},headers={'X-CRM':'1'}).status_code==401,'no auth')
 x=requests.Session();x.trust_env=False;x.cookies.update(A.s.cookies);ok(x.post(U+'api.php?a=orders.save',json={},headers={'X-CRM':'1'}).status_code==403,'csrf')
