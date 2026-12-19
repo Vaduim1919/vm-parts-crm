@@ -71,9 +71,8 @@ final class NP {
         $rows = Db::all("SELECT o.id,o.num,o.ttn,o.total,o.paid,o.pay,o.legacy,o.track_code,s.code,c.phone_n,c.name client FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=o.client_id WHERE o.ship='np' AND o.ttn<>'' AND (s.code IN('pack','sent','arrived','returning') OR (s.code='taken' AND o.paid<o.total AND o.status_at>'" . date('Y-m-d', time() - 60 * 86400) . "'))" . ($ids ? ' AND o.id IN(' . Db::in($ids) . ')' : '') . ' ORDER BY o.track_at LIMIT 1000', $ids);
         $n = 0;
         foreach (array_chunk($rows, 100) as $part) {
-            $by = array_column($part, null, 'ttn');
-            foreach (self::call('TrackingDocument', 'getStatusDocuments', ['Documents' => array_map(fn($r) => ['DocumentNumber' => $r['ttn'], 'Phone' => $r['phone_n']], $part)]) as $t) {
-                $o = $by[$t['Number'] ?? ''] ?? null; if (!$o) continue;
+            $by = []; foreach ($part as $r) $by[$r['ttn']][] = $r; // в одній посилці бувають товари кількох замовлень
+            foreach (self::call('TrackingDocument', 'getStatusDocuments', ['Documents' => array_map(fn($r) => ['DocumentNumber' => $r[0]['ttn'], 'Phone' => $r[0]['phone_n']], array_values($by))]) as $t) foreach ($by[$t['Number'] ?? ''] ?? [] as $o) try {
                 $code = (int)($t['StatusCode'] ?? 0);
                 $u = ['track_code' => $code, 'track_text' => s($t['Status'] ?? ''), 'track_at' => now()];
                 if (in_array($code, [7, 8], true) && ($x = strtotime((string)($t['ActualDeliveryDate'] ?? ''))) && $x > 0) $u['arrived_at'] = date('Y-m-d H:i:s', $x);
@@ -82,7 +81,7 @@ final class NP {
                 if ($to === 'taken') { $to = self::received($o, $t, $code); if ($o['code'] === 'taken' && $to === 'done') { Orders::setStatus((int)$o['id'], (int)Orders::byCode('done')['id'], 'Нова Пошта'); if ($o['legacy']) RoApi::settle((int)$o['id']); $n++; continue; } }
                 $rank = ['pack' => 0, 'sent' => 1, 'arrived' => 2, 'taken' => 3, 'returning' => 3, 'done' => 4];
                 if ($to && $to !== $o['code'] && $o['code'] !== 'returning' && $rank[$to] > $rank[$o['code']]) { Orders::setStatus((int)$o['id'], (int)Orders::byCode($to)['id'], 'Нова Пошта'); if ($to === 'done' && $o['legacy']) RoApi::settle((int)$o['id']); $n++; }
-            }
+            } catch (Throwable $e) { logErr("track №{$o['num']} " . ($e instanceof UserError ? $e->getMessage() : $e)); }
         }
         return ['checked' => count($rows), 'moved' => $n];
     }
@@ -132,6 +131,7 @@ final class NP {
         if (Db::val("SELECT 1 FROM money WHERE order_id=? AND kind='order' AND amount>0 AND note=? LIMIT 1", [$o['id'], "Нова Пошта, ТТН {$o['ttn']}"])) return 'taken'; // переказ за цією ТТН уже зараховано
         $mode = Set::get('np_pay', 'taken'); if ($mode === 'off' || ($mode === 'paid' && $code !== 11)) return 'taken';
         $has = array_key_exists('RedeliverySum', $t) || array_key_exists('AfterpaymentOnGoodsCost', $t); $cod = max((float)($t['RedeliverySum'] ?? 0), (float)($t['AfterpaymentOnGoodsCost'] ?? 0));
+        if ($has) $cod = round($cod - (float)Db::val("SELECT COALESCE(SUM(amount),0) FROM money WHERE kind='order' AND amount>0 AND note=?", ["Нова Пошта, ТТН {$o['ttn']}"]), 2); // одна ТТН на кілька замовлень: переказ ділиться, а не множиться
         if ($has ? $cod <= 0 : $o['pay'] !== 'cod') return 'taken'; // без накладеного платежу гроші підтверджує людина
         $sum = $has ? min($left, $cod) : $left;
         $acc = (int)Set::get('np_acc', 0); if (!$acc || !Db::val('SELECT 1 FROM accounts WHERE id=? AND active=1', [$acc])) $acc = (int)Db::val("SELECT id FROM accounts WHERE active=1 ORDER BY kind='bank' DESC,sort,id LIMIT 1");
@@ -159,8 +159,15 @@ final class Prom {
             try {
                 $from = date('Y-m-d\TH:i:s', strtotime(($c['last'] ?? '') ?: '-1 day') - 2 * 86400);
                 $at = now();
-                foreach (self::api($c, 'orders/list?' . http_build_query(['limit' => 100, 'date_from' => $from]))['orders'] ?? [] as $o) $new += self::import($c, $o) ? 1 : 0;
-                $c['last'] = $at; $c['error'] = '';
+                $seen = $bad = []; $last = 0;
+                for ($p = 0; $p < 30; $p++) { // Prom віддає до 100 замовлень за раз, далі — від найменшого номера
+                    $L = array_filter(self::api($c, 'orders/list?' . http_build_query(['limit' => 100, 'date_from' => $from] + ($last ? ['last_id' => $last] : [])))['orders'] ?? [], fn($o) => !isset($seen[$o['id']]));
+                    foreach ($L as $o) { $seen[$o['id']] = 1; try { $new += self::import($c, $o) ? 1 : 0; } catch (Throwable $e) { if (!$e instanceof UserError) logErr("prom {$o['id']} $e"); $bad[$o['id']] = $e instanceof UserError ? $e->getMessage() : 'внутрішня помилка'; } } // одне зіпсоване замовлення не зупиняє решту
+                    if (count($L) < 99) break; $last = min(array_keys($seen));
+                }
+                $was = $c['bad'] ?? []; $c['bad'] = array_map('strval', array_keys($bad)); $c['last'] = $at; $c['error'] = $bad ? 'Не перенесено замовлення Prom №' . implode(', №', array_slice(array_keys($bad), 0, 5)) . ': ' . reset($bad) : '';
+                foreach ($bad as $i => $m) if (!in_array((string)$i, $was, true)) TG::send("⚠️ Замовлення Prom №$i ({$c['name']}) не перенеслося: $m. Внесіть його вручну.");
+                if ($bad) $errs[] = $c['error'];
             } catch (Throwable $e) { $c['error'] = $errs[] = $e instanceof UserError ? $e->getMessage() : 'Внутрішня помилка'; if (!$e instanceof UserError) logErr('prom ' . $e); }
         }
         unset($c);
