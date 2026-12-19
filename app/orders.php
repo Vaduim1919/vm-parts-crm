@@ -143,6 +143,10 @@ final class Orders {
             }
             self::saveItems($id, $items);
             self::recalc($id);
+            if (!$old && ($pre = n($d['prepay'] ?? 0)) > 0) { // передоплата записується разом із новим замовленням
+                if ($pre > (float)self::row($id)['total'] + 0.01) throw new UserError('Передоплата більша за суму замовлення');
+                self::pay(['id' => $id, 'amount' => $pre, 'account_id' => $d['prepay_acc'] ?? 0, 'note' => 'Передоплата']);
+            }
             self::syncStock($id);
             return ['id' => $id];
         });
@@ -277,8 +281,14 @@ final class Orders {
             return ['id' => $id];
         });
     }
+    /** Копійки, яких ніхто не доплатить (накладений платіж буває лише в гривнях), стають знижкою, щоб замовлення закрилося. */
+    static function even(int $id): void {
+        $o = self::row($id); $x = round($o['total'] - $o['paid'], 2);
+        if ($o['legacy'] || $x <= 0 || $x >= 1 || $o['paid'] <= 0 || Db::val("SELECT 1 FROM fiscal WHERE order_id=? AND status<>'ERROR' LIMIT 1", [$id])) return;
+        Db::update('orders', $id, ['discount' => round($o['discount'] + $x, 2)]); self::log($id, 'Округлення ' . money($x)); self::recalc($id);
+    }
     private static function finish(int $id, array $d): void {
-        if (n($d['amount'] ?? 0) > 0) self::pay(['id' => $id, 'amount' => $d['amount'], 'account_id' => $d['account_id'] ?? 0]);
+        if (n($d['amount'] ?? 0) > 0) { self::pay(['id' => $id, 'amount' => $d['amount'], 'account_id' => $d['account_id'] ?? 0]); self::even($id); }
         $o = self::row($id);
         self::setStatus($id, (int)self::byCode($o['paid'] + 0.01 >= $o['total'] ? 'done' : 'taken')['id']);
     }
@@ -292,7 +302,7 @@ final class Orders {
             $acc = Money::account((int)($d['account_id'] ?? 0));
             Db::insert('money', ['account_id' => $acc['id'], 'amount' => $a, 'kind' => 'order', 'category' => $a > 0 ? 'Оплата замовлення' : 'Повернення клієнту', 'order_id' => $id, 'contact_id' => $o['client_id'], 'note' => s($d['note'] ?? ''), 'user_id' => Auth::id(), 'created_at' => now()]);
             self::log($id, ($a > 0 ? 'Оплата ' : 'Повернення коштів ') . money(abs($a)) . ' — ' . $acc['name'], 'pay');
-            self::recalc($id); $o = self::row($id);
+            self::recalc($id); if ($a > 0 && self::statuses()[$o['status_id']]['code'] === 'taken') self::even($id); $o = self::row($id);
             if ($a > 0 && !$o['legacy'] && self::statuses()[$o['status_id']]['code'] === 'taken' && $o['paid'] + 0.01 >= $o['total']) self::setStatus($id, (int)self::byCode('done')['id'], 'оплачено повністю'); // чекали лише на гроші
         });
         return ['id' => $id];

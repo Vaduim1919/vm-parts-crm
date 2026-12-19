@@ -9,7 +9,7 @@ function ShipPage() {
   useEffect(() => { if (!d || !B.np) return; let on = true; (async () => { let hit = 0; for (const o of d.pack) { if (!on) return; if (o.ship !== 'np' || o.ttn || (o.ship_city_ref && o.ship_wh_ref) || tried.current[o.id]) continue; tried.current[o.id] = 1; swt(x => ({...x, [o.id]: 1})); try { const r = await api('np.resolve', {id: o.id}); if (r.sure) hit++; else sy(x => ({...x, [o.id]: r.why})); } catch (e) { sy(x => ({...x, [o.id]: e.message})); } swt(x => ({...x, [o.id]: 0})); } if (hit && on) load(); })(); return () => { on = false; }; }, [d]);
   if (!d) return html`<main><${Wait} /></main>`;
   const NPs = d.pack.filter(o => o.ship === 'np'), nw = NPs.filter(o => !o.ttn), rd = d.pack.filter(o => o.ttn), oth = d.pack.filter(o => o.ship !== 'np' && !o.ttn);
-  const bx = o => ({weight: B.npd.weight || '1', len: 30, wid: 20, hei: 10, ...(o.box || {}), ...(box[o.id] || {})}), cod = o => box[o.id]?.cod ?? (o.pay === 'cod' ? left(o) : 0);
+  const bx = o => ({weight: B.npd.weight || '1', len: 30, wid: 20, hei: 10, ...(o.box || {}), ...(box[o.id] || {})}), cod = o => box[o.id]?.cod ?? (o.pay === 'cod' ? Math.round(left(o)) : 0);
   const bad = o => { const n = splitN(o.client), ph = String(o.phone || '').replace(/\D/g, ''); return !(o.ship_city_ref && o.ship_wh_ref) ? why[o.id] || (wait[o.id] ? '' : 'Адресу ще не вибрано') : !n[0] || !n[1] ? 'Потрібні ім’я та прізвище' : ph.length < 10 ? 'Неповний телефон' : ''; };
   const okL = nw.filter(o => !wait[o.id] && !bad(o)), use = okL.filter(o => !off[o.id]), setB = (o, v) => sb(x => ({...x, [o.id]: {...x[o.id], ...v}}));
   const make = async () => {

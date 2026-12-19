@@ -1,7 +1,7 @@
 <?php
 // Основа: база, налаштування, сесія, відповіді.
 declare(strict_types=1);
-const CRM_VERSION = '1.12.3';
+const CRM_VERSION = '1.12.4';
 const CRM_NAME = 'VM Parts CRM';
 mb_internal_encoding('UTF-8');
 date_default_timezone_set(in_array('Europe/Kyiv', DateTimeZone::listIdentifiers(), true) ? 'Europe/Kyiv' : 'Europe/Kiev');

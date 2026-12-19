@@ -40,7 +40,7 @@ final class NP {
         if ($last === '' || $first === '' || strlen($ph) !== 12) throw new UserError('Вкажіть прізвище, ім’я та повний телефон отримувача');
         $r = self::call('Counterparty', 'save', ['FirstName' => $first, 'MiddleName' => s($d['middle'] ?? '', 60), 'LastName' => $last, 'Phone' => $ph, 'Email' => '', 'CounterpartyType' => 'PrivatePerson', 'CounterpartyProperty' => 'Recipient'])[0] ?? [];
         $w = max(0.1, n($d['weight'] ?? 1)); [$l, $b, $h] = array_map(fn($k) => max(1, (int)($d[$k] ?? 10)), ['len', 'wid', 'hei']);
-        $cod = max(0, n($d['cod'] ?? 0)); $cost = max(1, n($d['cost'] ?? $o['total']));
+        $cod = max(0, round(n($d['cod'] ?? 0))); $cost = max(1, n($d['cost'] ?? $o['total']));
         $p = ['PayerType' => ($d['payer'] ?? '') === 'Sender' ? 'Sender' : 'Recipient', 'PaymentMethod' => 'Cash', 'DateTime' => date('d.m.Y'), 'CargoType' => 'Parcel', 'VolumeGeneral' => (string)round($l * $b * $h / 1e6, 4), 'Weight' => (string)$w,
             'ServiceType' => !empty($d['postomat']) ? 'WarehousePostomat' : 'WarehouseWarehouse', 'SeatsAmount' => '1', 'Description' => s($d['descr'] ?? '', 100) ?: 'Автозапчастини', 'Cost' => (string)$cost,
             'CitySender' => Set::get('np_city_ref'), 'Sender' => Set::get('np_sender'), 'SenderAddress' => Set::get('np_wh_ref'), 'ContactSender' => Set::get('np_contact'), 'SendersPhone' => phoneN(Set::get('np_phone', '')),
@@ -146,8 +146,8 @@ final class NP {
         $sum = $has ? min($left, $cod) : $left;
         $acc = (int)Set::get('np_acc', 0); if (!$acc || !Db::val('SELECT 1 FROM accounts WHERE id=? AND active=1', [$acc])) $acc = (int)Db::val("SELECT id FROM accounts WHERE active=1 ORDER BY kind='bank' DESC,sort,id LIMIT 1");
         Orders::pay(['id' => (int)$o['id'], 'amount' => $sum, 'account_id' => $acc, 'note' => "Нова Пошта, ТТН {$o['ttn']}"]);
-        $got = $sum;
-        return $sum + 0.01 >= $left ? 'done' : 'taken';
+        $got = $sum; if ($sum + 1 > $left) Orders::even((int)$o['id']);
+        $x = Orders::row((int)$o['id']); return $x['paid'] + 0.01 >= $x['total'] ? 'done' : 'taken';
     }
 }
 
