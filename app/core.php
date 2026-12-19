@@ -1,7 +1,7 @@
 <?php
 // Основа: база, налаштування, сесія, відповіді.
 declare(strict_types=1);
-const CRM_VERSION = '1.14.0';
+const CRM_VERSION = '1.15.0';
 const CRM_NAME = 'VM Parts CRM';
 mb_internal_encoding('UTF-8');
 date_default_timezone_set(in_array('Europe/Kyiv', DateTimeZone::listIdentifiers(), true) ? 'Europe/Kyiv' : 'Europe/Kiev');
@@ -25,9 +25,16 @@ function logErr(string $m): void {
     $f = dataDir() . '/error.log'; if (@filesize($f) > 2e6) @rename($f, "$f.1");
     @file_put_contents($f, date('Y-m-d H:i:s') . ' ' . $m . "\n", FILE_APPEND);
 }
+/** Дата з поля вибору: порожньо, якщо її не вказали; неіснуюча або майбутня зупиняє запис. */
+function day($v): string {
+    if (!preg_match('/^(\d{4})-(\d\d)-(\d\d)$/', $v = trim((string)($v ?? '')), $m)) return '';
+    if (!checkdate((int)$m[2], (int)$m[3], (int)$m[1]) || $m[1] < 2000) throw new UserError('Такої дати немає');
+    if ($v > date('Y-m-d')) throw new UserError('Дата ще не настала');
+    return $v;
+}
 function now(): string { return date('Y-m-d H:i:s'); }
 function s($v, int $max = 255): string { return mb_substr(trim((string)($v ?? '')), 0, $max); }
-function n($v): float { return round((float)str_replace([' ', "\u{a0}", "\u{202f}", ','], ['', '', '', '.'], (string)($v ?? 0)), 2); }
+function n($v): float { $x = round((float)str_replace([' ', "\u{a0}", "\u{202f}", ','], ['', '', '', '.'], (string)($v ?? 0)), 2); if (!is_finite($x)) throw new UserError('Завелике число'); return $x; }
 function idOrNull($v): ?int { $i = (int)$v; return $i > 0 ? $i : null; }
 function phoneN($v): string {
     $d = preg_replace('/\D+/', '', (string)$v);

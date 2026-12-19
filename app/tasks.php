@@ -25,7 +25,7 @@ final class Tasks {
         if ($oid && !empty($r['done_at'])) Orders::log($oid, 'Виконано справу: ' . ($r['text'] ?? $old['text']));
         return ['id' => $id];
     }
-    static function delete(int $id): array { Db::run('DELETE FROM tasks WHERE id=?', [$id]); return ['ok' => true]; }
+    static function delete(int $id): array { $u = Db::one('SELECT user_id FROM tasks WHERE id=?', [$id]) ?? throw new UserError('Справу не знайдено'); if ($u['user_id'] && (int)$u['user_id'] !== Auth::id()) Auth::need('delete'); Db::run('DELETE FROM tasks WHERE id=?', [$id]); return ['ok' => true]; }
     static function due(): int { return (int)Db::val('SELECT COUNT(*) FROM tasks WHERE done_at IS NULL AND due_at<=? AND (user_id=? OR user_id IS NULL)', [now(), Auth::id()]); }
     static function remind(): void {
         foreach (Db::all(self::SEL . 'WHERE t.done_at IS NULL AND t.reminded=0 AND t.due_at<=? LIMIT 20', [now()]) as $t) {

@@ -130,7 +130,7 @@ final class Orders {
             if (array_key_exists('manager_id', $d)) $row['manager_id'] = idOrNull($d['manager_id']);
             $row['updated_at'] = now();
             if (!$old) {
-                $row += ['manager_id' => Auth::id(), 'num' => self::nextNum(), 'status_id' => self::byCode('new')['id'], 'status_at' => now(), 'created_at' => s($d['created_at'] ?? '') ?: now()];
+                $row += ['manager_id' => Auth::id(), 'num' => self::nextNum(), 'status_id' => self::byCode('new')['id'], 'status_at' => now(), 'created_at' => ($at = strtotime(s($d['created_at'] ?? ''))) ? date('Y-m-d H:i:s', $at) : now()];
                 foreach (['ext_cab', 'ext_id'] as $k) if (!empty($d[$k])) $row[$k] = s($d[$k], 40);
                 $id = Db::insert('orders', $row);
                 self::log($id, 'Створено замовлення');
@@ -319,6 +319,9 @@ final class Orders {
         $m = Db::one("SELECT * FROM money WHERE id=? AND kind='order'", [(int)$d['id']]) ?? throw new UserError('Оплату не знайдено');
         Auth::need('delete'); Money::open($m['created_at']);
         Db::tx(function () use ($m) {
+            $paid = (float)Db::val('SELECT paid FROM orders WHERE id=? FOR UPDATE', [$m['order_id']]);
+            Db::val('SELECT id FROM money WHERE id=? FOR UPDATE', [$m['id']]) ?? throw new UserError('Цю оплату вже видалено');
+            if ($m['amount'] > 0 && $paid - $m['amount'] < -0.01 && $paid >= 0) throw new UserError('З цієї оплати клієнту вже повернули гроші. Спершу видаліть повернення.');
             Db::run('DELETE FROM money WHERE id=?', [$m['id']]);
             self::log((int)$m['order_id'], 'Видалено оплату ' . money($m['amount']), 'pay');
             self::recalc((int)$m['order_id']);
@@ -328,7 +331,7 @@ final class Orders {
     static function delete(int $id): array {
         Auth::need('delete');
         Db::tx(function () use ($id) {
-            $o = self::row($id);
+            $o = Db::one('SELECT * FROM orders WHERE id=? FOR UPDATE', [$id]) ?? throw new UserError('Замовлення не знайдено'); // хтось міг саме зараз змінювати статус
             if (Db::val('SELECT 1 FROM money WHERE order_id=? LIMIT 1', [$id])) throw new UserError('У замовленні є оплати. Спершу видаліть їх або переведіть замовлення у «Відмова».');
             if (Db::val('SELECT 1 FROM fiscal WHERE order_id=? LIMIT 1', [$id]) || Db::val("SELECT 1 FROM nvpay WHERE order_id=? AND status<>'expired' LIMIT 1", [$id])) throw new UserError('За замовленням є чек або онлайн-оплата. Переведіть його у «Відмова».');
             foreach (Db::all("SELECT product_id, SUM(qty) qty FROM stock_moves WHERE order_id=? AND kind='order' GROUP BY product_id", [$id]) as $r) if ($r['qty'] != 0) Products::move((int)$r['product_id'], -$r['qty'], 'fix', ['note' => "Видалено замовлення №{$o['num']}"]);

@@ -147,23 +147,41 @@ final class Sec {
     }
     const ACT = ['users.save' => 'Змінено працівника', 'settings.save' => 'Змінено налаштування', 'accounts.save' => 'Змінено касу', 'statuses.save' => 'Змінено статус', 'backup.make' => 'Створено копію бази', 'backup.get' => 'Завантажено копію бази', 'backup.send' => 'Копію бази надіслано в Telegram', 'export' => 'Вивантажено таблицю', 'update.apply' => 'Оновлено CRM', 'update.back' => 'Повернуто попередню версію',
         'orders.delete' => 'Видалено замовлення', 'contacts.delete' => 'Видалено контакт', 'receipts.delete' => 'Видалено прихід', 'money.delete' => 'Видалено операцію', 'orders.unpay' => 'Видалено оплату', 'money.edit' => 'Змінено операцію', 'leads.delete' => 'Видалено звернення', 'files.delete' => 'Видалено файл', 'orders.bulk' => 'Масова зміна статусів', 'recon.save' => 'Виправлено борг', 'counts.close' => 'Завершено переоблік',
+        'products.writeoff' => 'Списано товар', 'products.save' => 'Змінено товар', 'receipts.return' => 'Повернення постачальнику за приходом', 'receipts.edit' => 'Змінено прихід', 'orders.return' => 'Повернення від клієнта', 'cars.delete' => 'Видалено авто клієнта', 'tasks.delete' => 'Видалено справу',
         'payroll.pay' => 'Виплачено зарплату', 'payroll.rate' => 'Змінено ставку', 'me.pass' => 'Змінено свій пароль', 'ro.start' => 'Запущено перенесення', 'ro.apply' => 'Застосовано перенесені дані', 'ro.run' => 'Перенесено файл', 'import.run' => 'Завантажено таблицю', 'prom.merge' => 'Прибрано повтори Prom', 'np.cancel' => 'Видалено ТТН', 'pay.refund' => 'Повернуто онлайн-оплату', 'fiscal.back' => 'Чек повернення', 'prices.save' => 'Завантажено прайс', 'prices.drop' => 'Прибрано прайс', 'fiscal.drop' => 'Прибрано невдалий чек', 'fiscal.close' => 'Закрито зміну Checkbox', 'np.registry' => 'Створено реєстр Нової Пошти'];
     /** Опис робиться до виконання: після видалення назву вже не дізнатись. */
     static function about(string $a, array $d, int $id): string {
         if (!isset(self::ACT[$a])) return '';
+        if ($a === 'products.save') { // у журнал іде лише те, що впливає на гроші
+            if (!$id || !($p = Db::one('SELECT name,qty,price FROM products WHERE id=?', [$id]))) return '';
+            $c = []; foreach (['qty_new' => ['qty', 'залишок'], 'price' => ['price', 'ціна']] as $k => [$f, $t]) if (isset($d[$k]) && $d[$k] !== '' && n($d[$k]) != $p[$f]) $c[] = "$t " . (float)$p[$f] . ' → ' . n($d[$k]);
+            return $c ? self::ACT[$a] . ': ' . mb_substr($p['name'], 0, 120) . ', ' . implode(', ', $c) : '';
+        }
         $x = match ($a) {
+            'products.writeoff' => n($d['qty'] ?? 0) . ' шт, ' . Db::val('SELECT name FROM products WHERE id=?', [$id]), 'receipts.return', 'receipts.edit' => '№' . Db::val('SELECT num FROM receipts WHERE id=?', [$id]),
+            'orders.return' => '№' . Db::val('SELECT num FROM orders WHERE id=?', [$id]) . (n($d['refund'] ?? 0) > 0 ? ', повернуто ' . money(n($d['refund'])) : ''), 'cars.delete' => Db::val('SELECT car FROM contact_cars WHERE id=?', [$id]), 'tasks.delete' => Db::val('SELECT text FROM tasks WHERE id=?', [$id]),
             'orders.delete', 'np.cancel' => '№' . Db::val('SELECT num FROM orders WHERE id=?', [$id]),
             'contacts.delete' => Db::val('SELECT name FROM contacts WHERE id=?', [$id]), 'receipts.delete' => '№' . Db::val('SELECT num FROM receipts WHERE id=?', [$id]),
-            'money.delete', 'orders.unpay', 'money.edit' => ($m = Db::one('SELECT amount,category FROM money WHERE id=?', [$id])) ? money($m['amount']) . ', ' . $m['category'] : '',
+            'money.delete', 'orders.unpay', 'money.edit' => ($m = Db::one('SELECT amount,category,created_at FROM money WHERE id=?', [$id])) ? money($m['amount']) . ', ' . $m['category'] . ', від ' . date('d.m.Y', strtotime($m['created_at'])) . ($a === 'money.edit' && ($t = s($d['created_at'] ?? '')) !== '' && $t !== substr($m['created_at'], 0, 10) ? ' → ' . $t : '') : '',
             'files.delete' => Db::val('SELECT name FROM files WHERE id=?', [$id]), 'leads.delete' => Db::val('SELECT name FROM leads WHERE id=?', [$id]),
             'users.save' => ($d['name'] ?? '') . (($d['pass'] ?? '') !== '' ? ', новий пароль' : '') . (!empty($d['totp_off']) ? ', вимкнено код із телефона' : ''), 'accounts.save', 'statuses.save' => $d['name'] ?? '',
             'settings.save' => implode(', ', array_unique(array_map(fn($k) => ['np' => 'Нова Пошта', 'tg' => 'Telegram', 'prom' => 'Prom', 'gh' => 'джерело оновлень', 'nv' => 'онлайн-оплата', 'cb' => 'фіскальні чеки', 'bk' => 'копії в Telegram', 'lock' => 'закритий період', 'idle' => 'автоматичний вихід', 'msgs' => 'шаблони повідомлень', 'markup' => 'націнка'][explode('_', $k)[0]] ?? 'магазин', array_filter(array_map('strval', array_keys($d)), fn($k) => $k !== '' && $k[0] !== '_')))), 'export' => ['orders' => 'замовлення', 'products' => 'товари', 'contacts' => 'клієнти', 'money' => 'гроші', 'receipts' => 'приходи'][$d['kind'] ?? ''] ?? '',
             'orders.bulk' => !empty($d['all']) ? 'усі за фільтром' : count((array)($d['ids'] ?? [])) . ' шт', 'backup.get' => $d['name'] ?? '', 'payroll.pay' => money(n($d['amount'] ?? 0)), default => '' };
         return self::ACT[$a] . (is_scalar($x) && (string)$x !== '' ? ": $x" : '');
     }
+    const KINDS = ['in' => "l.act IN('login','fail','new','logout','totp') OR l.act LIKE 'sec.%' OR l.act='me.pass'", 'del' => "l.act LIKE '%.delete' OR l.act IN('orders.unpay','np.cancel','prices.drop','fiscal.drop')", 'money' => "l.act LIKE 'money.%' OR l.act LIKE 'payroll.%' OR l.act LIKE 'pay.%' OR l.act LIKE 'fiscal.%' OR l.act IN('orders.unpay','recon.save','orders.return')", 'stock' => "l.act LIKE 'products.%' OR l.act LIKE 'receipts.%' OR l.act LIKE 'counts.%' OR l.act='orders.return'", 'set' => "l.act LIKE '%.save' AND l.act NOT IN('products.save','recon.save') OR l.act LIKE 'update.%' OR l.act LIKE 'backup.%' OR l.act='export'"];
+    /** Журнал сторінками по 50: власник бачить усіх, працівник лише себе. */
+    static function journal(array $f): array {
+        $w = ['1=1']; $p = []; $own = Auth::$u['role'] === 'owner'; $u = $own ? (int)($f['user'] ?? 0) : (int)Auth::id(); if ($u) { $w[] = 'l.user_id=?'; $p[] = $u; }
+        if (isset(self::KINDS[$k = (string)($f['kind'] ?? '')])) $w[] = '(' . self::KINDS[$k] . ')';
+        if (($q = s($f['q'] ?? '', 80)) !== '') { $w[] = '(l.text LIKE ? OR l.ip LIKE ?)'; array_push($p, like($q), like($q)); }
+        if ($b = (int)($f['before'] ?? 0)) { $w[] = 'l.id<?'; $p[] = $b; }
+        $r = Db::all('SELECT l.id,l.at,l.act,l.text,l.ip,l.ua,u.name user FROM sec_log l LEFT JOIN users u ON u.id=l.user_id WHERE ' . implode(' AND ', $w) . ' ORDER BY l.id DESC LIMIT 51', $p);
+        return ['rows' => array_slice($r, 0, 50), 'more' => count($r) > 50];
+    }
     static function page(): array {
         $u = Auth::$u; $own = $u['role'] === 'owner'; $o = ['totp' => $u['totp'] !== '', 'codes' => count(json_decode((string)$u['recovery'], true) ?: []), 'owner' => $own];
-        $o['log'] = Db::all('SELECT l.id,l.at,l.act,l.text,l.ip,l.ua,u.name user FROM sec_log l LEFT JOIN users u ON u.id=l.user_id' . ($own ? '' : ' WHERE l.user_id=' . (int)$u['id']) . ' ORDER BY l.id DESC LIMIT 200');
+        $o['log'] = self::journal([]); if ($own) $o['staff'] = Db::all('SELECT id,name FROM users ORDER BY active DESC,name');
         $o['logins'] = Db::all('SELECT l.id,l.ip,l.ua,l.seen_at,l.created_at,u.name user,l.h=? me FROM logins l JOIN users u ON u.id=l.user_id WHERE l.seen_at>?' . ($own ? '' : ' AND l.user_id=' . (int)$u['id']) . ' ORDER BY l.seen_at DESC LIMIT 40', [self::sid(), date('Y-m-d H:i:s', time() - 30 * 86400)]);
         if (!$own) return $o;
         $o['idle'] = (int)Set::get('idle_h', 0); $o['lock'] = (string)Set::get('lock_date', '');

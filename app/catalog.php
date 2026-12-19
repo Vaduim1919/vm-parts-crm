@@ -211,7 +211,7 @@ final class Purchase {
         Db::tx(function () use ($d, $ids) {
             $set = in_array($d['buy'] ?? '', ['need', 'ordered', 'stock'], true) ? $d['buy'] : null;
             $sup = idOrNull($d['supplier_id'] ?? 0);
-            foreach (Db::all("SELECT * FROM order_items WHERE buy<>'got' AND id IN(" . Db::in($ids) . ')', $ids) as $i) {
+            foreach (Db::all("SELECT * FROM order_items WHERE buy<>'got' AND id IN(" . Db::in($ids) . ') ORDER BY id FOR UPDATE', $ids) as $i) {
                 $u = []; if ($set) $u['buy'] = $set; if ($sup) $u['supplier_id'] = $sup;
                 Db::update('order_items', $i['id'], $u);
                 if ($set === 'ordered' && $i['buy'] !== 'ordered') Orders::log((int)$i['order_id'], 'Замовлено в постачальника: ' . $i['name']);
@@ -225,12 +225,12 @@ final class Purchase {
         Auth::need('stock');
         $lines = array_values(array_filter((array)($d['lines'] ?? []), fn($l) => n($l['qty'] ?? 0) > 0 && (s($l['name'] ?? '') !== '' || !empty($l['product_id']))));
         if (!$lines) throw new UserError('Додайте товари до приходу');
-        if (preg_match('/^\d{4}-\d\d-\d\d$/', (string)($d['date'] ?? ''))) Money::open($d['date']);
-        return Db::tx(function () use ($d, $lines) {
+        $dt = day($d['date'] ?? ''); if ($dt !== '') Money::open($dt);
+        return Db::tx(function () use ($d, $lines, $dt) {
             $sup = idOrNull($d['supplier_id'] ?? 0);
             if (!$sup && s($d['supplier_name'] ?? '') !== '') $sup = Contacts::save(['name' => $d['supplier_name'], 'is_supplier' => 1, 'is_client' => 0])['id'];
             Db::lockNum();
-            $rid = Db::insert('receipts', ['num' => (int)Db::val('SELECT COALESCE(MAX(num),0)+1 FROM receipts'), 'supplier_id' => $sup, 'invoice' => s($d['invoice'] ?? '', 60), 'note' => s($d['note'] ?? ''), 'user_id' => Auth::id(), 'created_at' => preg_match('/^\d{4}-\d\d-\d\d$/', $dt = (string)($d['date'] ?? '')) && $dt < date('Y-m-d') ? "$dt 12:00:00" : now()]);
+            $rid = Db::insert('receipts', ['num' => (int)Db::val('SELECT COALESCE(MAX(num),0)+1 FROM receipts'), 'supplier_id' => $sup, 'invoice' => s($d['invoice'] ?? '', 60), 'note' => s($d['note'] ?? ''), 'user_id' => Auth::id(), 'created_at' => $dt !== '' && $dt < date('Y-m-d') ? "$dt 12:00:00" : now()]);
             $num = (int)Db::val('SELECT num FROM receipts WHERE id=?', [$rid]);
             $total = 0; $orders = [];
             foreach ($lines as $l) {
@@ -289,7 +289,7 @@ final class Purchase {
     static function delete(int $id): array {
         Auth::need('delete');
         Db::tx(function () use ($id) {
-            $r = self::get($id); Money::open($r['created_at']);
+            Db::val('SELECT id FROM receipts WHERE id=? FOR UPDATE', [$id]); $r = self::get($id); Money::open($r['created_at']);
             if (Db::val('SELECT 1 FROM receipts WHERE parent_id=? LIMIT 1', [$id])) throw new UserError('За цим приходом є повернення постачальнику. Спершу скасуйте його.');
             if (Db::val('SELECT 1 FROM money WHERE receipt_id=? LIMIT 1', [$id])) throw new UserError('За цей прихід є оплата. Спершу видаліть її в розділі «Гроші».');
             foreach ($r['items'] as $i) {

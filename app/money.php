@@ -12,8 +12,8 @@ final class Money {
     static function add(array $d): int {
         $a = self::account((int)($d['account_id'] ?? 0));
         if (n($d['amount']) == 0) throw new UserError('Вкажіть суму');
-        $at = s($d['created_at'] ?? ''); if (preg_match('/^\d{4}-\d\d-\d\d$/', $at)) self::open($at);
-        return Db::insert('money', ['account_id' => $a['id'], 'amount' => n($d['amount']), 'kind' => $d['kind'], 'category' => s($d['category'] ?? '', 80), 'order_id' => idOrNull($d['order_id'] ?? 0), 'receipt_id' => idOrNull($d['receipt_id'] ?? 0), 'contact_id' => idOrNull($d['contact_id'] ?? 0), 'pair_id' => idOrNull($d['pair_id'] ?? 0), 'note' => s($d['note'] ?? ''), 'user_id' => Auth::id(), 'created_at' => preg_match('/^\d{4}-\d\d-\d\d$/', $at) ? ($at === date('Y-m-d') ? now() : "$at 12:00:00") : now()]);
+        $at = day($d['created_at'] ?? ''); if ($at !== '') self::open($at);
+        return Db::insert('money', ['account_id' => $a['id'], 'amount' => n($d['amount']), 'kind' => $d['kind'], 'category' => s($d['category'] ?? '', 80), 'order_id' => idOrNull($d['order_id'] ?? 0), 'receipt_id' => idOrNull($d['receipt_id'] ?? 0), 'contact_id' => idOrNull($d['contact_id'] ?? 0), 'pair_id' => idOrNull($d['pair_id'] ?? 0), 'note' => s($d['note'] ?? ''), 'user_id' => Auth::id(), 'created_at' => $at !== '' && $at !== date('Y-m-d') ? "$at 12:00:00" : now()]);
     }
     static function save(array $d): array {
         Auth::need('money');

@@ -52,7 +52,7 @@ try {
         'reports' => $P('reports', function () use ($d) { Auth::need('profit'); return Reports::summary($d); }),
         'leads.list' => fn() => Leads::list($d), 'leads.save' => fn() => Leads::save($d), 'leads.delete' => fn() => Leads::delete($id),
         'settings' => fn() => Admin::settings(), 'settings.save' => fn() => Admin::save($d), 'users.save' => fn() => Admin::user($d), 'statuses.save' => fn() => Admin::status($d), 'accounts.save' => fn() => Admin::accountSave($d),
-        'sec' => fn() => Sec::page(), 'sec.begin' => fn() => Sec::begin($d), 'sec.enable' => fn() => Sec::enable($d), 'sec.disable' => fn() => Sec::disable($d), 'sec.others' => fn() => Sec::others(), 'sec.drop' => fn() => Sec::drop($id),
+        'sec' => fn() => Sec::page(), 'sec.log' => fn() => Sec::journal($d), 'sec.begin' => fn() => Sec::begin($d), 'sec.enable' => fn() => Sec::enable($d), 'sec.disable' => fn() => Sec::disable($d), 'sec.others' => fn() => Sec::others(), 'sec.drop' => fn() => Sec::drop($id),
         'me.pass' => function () use ($d) { Auth::confirm((string)($d['old'] ?? '')); Auth::weak((string)($d['new'] ?? ''), Auth::$u['login']); $h = password_hash($d['new'], PASSWORD_DEFAULT); Db::update('users', Auth::id(), ['pass' => $h]); session_start(); $_SESSION['ph'] = substr(hash('sha256', $h), 0, 24); session_write_close(); Sec::keep((int)Auth::id()); return ['ok' => true]; },
         'ro.file' => fn() => RoFiles::upload($_FILES['file'] ?? []), 'ro.run' => fn() => RoFiles::run($d), 'ro.start' => fn() => RoApi::start($d), 'ro.stop' => fn() => RoApi::stop(), 'ro.forget' => fn() => RoApi::forget(), 'ro.step' => $P('settings', fn() => RoApi::step(12)), 'ro.check' => fn() => RoApi::check(), 'ro.apply' => fn() => RoApi::apply(), 'ro.verify' => $P('settings', fn() => RoApi::verify()),
         'update.check' => $P('settings', fn() => [Update::check(), 'ok' => true]), 'update.apply' => fn() => Update::apply(), 'update.back' => fn() => Update::back(),
@@ -98,13 +98,17 @@ try {
     ];
     if (!isset($R[$a])) throw new UserError('Невідома дія');
     // Той самий запит, надісланий двічі (подвійне натискання, обрив зв'язку), виконується один раз.
-    $rid = in_array($a, ['orders.save', 'fiscal.issue', 'orders.pay', 'purchase.receive', 'money.save', 'orders.return'], true) && preg_match('/^[\w-]{12,30}$/', (string)($d['rid'] ?? '')) ? Auth::id() . ':' . $d['rid'] : '';
+    $rid = in_array($a, ['orders.save', 'fiscal.issue', 'orders.pay', 'purchase.receive', 'money.save', 'orders.return', 'receipts.return', 'products.writeoff', 'payroll.pay'], true) && preg_match('/^[\w-]{12,30}$/', (string)($d['rid'] ?? '')) ? Auth::id() . ':' . $d['rid'] : '';
     if ($rid !== '') { if (!Db::val('SELECT GET_LOCK(?,20)', ['vmcrm_' . md5($rid)])) throw new UserError('Запит ще виконується, зачекайте'); if (($was = Db::val('SELECT res FROM once WHERE id=?', [$rid])) !== null) out(json_decode($was, true)); }
     $note = Sec::about($a, $d, $id); if ($note !== '' && in_array($a, ['export', 'backup.get'], true)) { if (Auth::can($a === 'export' ? 'export' : 'settings')) Sec::log($a, $note); $note = ''; } // ці дії віддають файл і завершують роботу
     $res = $R[$a](); if ($rid !== '') Db::run('INSERT IGNORE INTO once (id,res,at) VALUES (?,?,?)', [$rid, json_encode($res, JSON_UNESCAPED_UNICODE), now()]); if ($note !== '') Sec::log($a, $note);
     out($res);
 } catch (UserError $e) {
     out(['error' => $e->getMessage()], 422);
+} catch (PDOException $e) { // число чи текст, що не влазить у базу, це помилка вводу, а не збій
+    $m = [1264 => 'Завелике число. Перевірте кількість, ціну й суму.', 1406 => 'Завеликий текст. Скоротіть його.', 1292 => 'Неправильна дата або число.', 1366 => 'Неправильне число.'][(int)($e->errorInfo[1] ?? 0)] ?? '';
+    if ($m === '') logErr(($a ?? '') . ' ' . $e);
+    out(['error' => $m ?: 'Внутрішня помилка. Подробиці записано в error.log'], $m ? 422 : 500);
 } catch (TypeError | ValueError $e) { // зіпсований запит: не збій системи, але слід у журналі лишається
     logErr(($a ?? '') . ' ' . $e);
     out(['error' => 'Невірні дані запиту. Подробиці записано в error.log'], 400);

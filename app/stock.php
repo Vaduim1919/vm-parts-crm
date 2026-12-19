@@ -14,15 +14,17 @@ final class Returns {
                 $r = n($v); if ($r < 0 || $r > $i['qty']) throw new UserError("Можна повернути від 0 до {$i['qty']} шт: {$i['name']}");
                 $diff = round($r - $i['ret'], 2); if ($diff == 0) continue; $any = true;
                 Db::update('order_items', (int)$i['id'], ['ret' => $r]);
-                Db::insert('returns', ['order_id' => $id, 'item_id' => $i['id'], 'product_id' => $i['product_id'], 'name' => $i['name'], 'qty' => $diff, 'price' => $i['price'], 'cost' => $i['cost'], 'bad' => !empty($d['bad']) && $diff > 0 ? 1 : 0, 'reason' => $diff > 0 ? s($d['reason'] ?? '', 80) : s(Db::val('SELECT reason FROM returns WHERE item_id=? AND qty>0 ORDER BY id DESC LIMIT 1', [$i['id']]) ?? '', 80), 'user_id' => Auth::id(), 'created_at' => now()]);
+                // Скасовують повернення: спершу те, що списали як брак, інакше товар зникне зі складу двічі.
+                $badN = $diff > 0 ? (!empty($d['bad']) ? $diff : 0.0) : -min(-$diff, max(0, (float)Db::val('SELECT COALESCE(SUM(qty),0) FROM returns WHERE item_id=? AND bad=1', [$i['id']])));
+                foreach ([[$badN, 1], [round($diff - $badN, 2), 0]] as [$q, $b]) if ($q != 0) Db::insert('returns', ['order_id' => $id, 'item_id' => $i['id'], 'product_id' => $i['product_id'], 'name' => $i['name'], 'qty' => $q, 'price' => $i['price'], 'cost' => $i['cost'], 'bad' => $b, 'reason' => $diff > 0 ? s($d['reason'] ?? '', 80) : s(Db::val('SELECT reason FROM returns WHERE item_id=? AND bad=? AND qty>0 ORDER BY id DESC LIMIT 1', [$i['id'], $b]) ?? '', 80), 'user_id' => Auth::id(), 'created_at' => now()]);
                 if ($o['legacy']) { // склад за перенесеним замовленням не вівся, тому повернення рахується окремо
                     if ($i['product_id']) Products::move((int)$i['product_id'], $diff, 'return', ['order_id' => $id, 'cost' => $i['cost'], 'note' => "Повернення із замовлення №{$o['num']}"]);
                     Db::run('UPDATE orders SET profit=profit-? WHERE id=?', [round($diff * ($i['price'] - $i['cost']), 2), $id]);
                 }
                 Orders::log($id, $diff > 0 ? "Клієнт повернув: {$i['name']}, {$diff} шт" . (!empty($d['bad']) ? ' (брак)' : '') . (s($d['reason'] ?? '') !== '' ? '. Причина: ' . s($d['reason'], 80) : '') : "Повернення скасовано: {$i['name']}, " . abs($diff) . ' шт');
-                $bad = !empty($d['bad']) && $diff > 0 ? [[(int)$i['product_id'], $diff, (float)$i['cost']]] : [];
-                Orders::syncStock($id);
-                foreach ($bad as [$p, $q, $c]) if ($p) Products::move($p, -$q, 'writeoff', ['cost' => $c, 'note' => "Брак, повернення №{$o['num']}"]);
+                // Порядок важливий: склад не має піти в мінус навіть на мить.
+                $off = fn() => $badN != 0 && $i['product_id'] ? Products::move((int)$i['product_id'], -$badN, 'writeoff', ['cost' => (float)$i['cost'], 'note' => ($badN > 0 ? 'Брак' : 'Скасовано брак') . ", повернення №{$o['num']}"]) : null;
+                if ($badN < 0) $off(); Orders::syncStock($id); if ($badN > 0) $off();
             }
             Orders::recalc($id);
             if (($m = n($d['refund'] ?? 0)) > 0) {
@@ -39,12 +41,13 @@ final class Returns {
         return Db::tx(function () use ($d) {
             $r = Db::one('SELECT * FROM receipts WHERE id=? FOR UPDATE', [(int)($d['id'] ?? 0)]) ?? throw new UserError('Прихід не знайдено');
             if ($r['parent_id']) throw new UserError('Це вже повернення');
-            $L = []; $tot = 0;
+            $L = []; $tot = 0; $sum = [];
             foreach ((array)($d['lines'] ?? []) as $iid => $v) {
                 $q = n($v); if ($q == 0) continue; if ($q < 0) throw new UserError('Кількість має бути більшою за нуль');
                 $i = Db::one('SELECT i.*,p.name,p.qty have FROM receipt_items i JOIN products p ON p.id=i.product_id WHERE i.id=? AND i.receipt_id=? FOR UPDATE', [(int)$iid, $r['id']]) ?? throw new UserError('Товар не знайдено в приході');
                 $was = -(float)Db::val('SELECT COALESCE(SUM(x.qty),0) FROM receipt_items x JOIN receipts y ON y.id=x.receipt_id WHERE y.parent_id=? AND x.product_id=?', [$r['id'], $i['product_id']]);
                 $all = (float)Db::val('SELECT SUM(qty) FROM receipt_items WHERE receipt_id=? AND product_id=?', [$r['id'], $i['product_id']]);
+                $was += $sum[$i['product_id']] ?? 0; $sum[$i['product_id']] = ($sum[$i['product_id']] ?? 0) + $q; $i['have'] -= $sum[$i['product_id']] - $q; // той самий товар двома рядками
                 if ($q > $all - $was + 0.001 || $q > $i['qty']) throw new UserError("З цього приходу можна повернути не більше " . max(0, min($i['qty'], $all - $was)) . " шт: {$i['name']}");
                 if ($q > $i['have'] + 0.001) throw new UserError("На складі лише {$i['have']} шт: {$i['name']}");
                 $L[] = [(int)$i['product_id'], $q, (float)$i['price']]; $tot += $q * $i['price'];
@@ -54,7 +57,8 @@ final class Returns {
             $num = (int)Db::val('SELECT COALESCE(MAX(num),0)+1 FROM receipts');
             $id = Db::insert('receipts', ['num' => $num, 'parent_id' => $r['id'], 'supplier_id' => $r['supplier_id'], 'invoice' => $r['invoice'], 'total' => -round($tot, 2), 'note' => s($d['note'] ?? '') ?: "Повернення за приходом №{$r['num']}", 'user_id' => Auth::id(), 'created_at' => now()]);
             foreach ($L as [$p, $q, $pr]) { Db::insert('receipt_items', ['receipt_id' => $id, 'product_id' => $p, 'qty' => -$q, 'price' => $pr]); Products::move($p, -$q, 'return', ['receipt_id' => $id, 'cost' => $pr, 'note' => "Повернення постачальнику №$num"]); }
-            if (($m = n($d['refund'] ?? 0)) > 0) Money::add(['account_id' => $d['account_id'] ?? 0, 'amount' => $m, 'kind' => 'supplier', 'category' => 'Повернення від постачальника', 'contact_id' => $r['supplier_id'], 'receipt_id' => $id, 'note' => "Повернення №$num"]);
+            if (($m = n($d['refund'] ?? 0)) > round($tot, 2) + 0.01) throw new UserError('Повернення на ' . money($tot) . ', більше постачальник повернути не може. Решту запишіть окремою операцією в «Грошах».');
+            if ($m > 0) Money::add(['account_id' => $d['account_id'] ?? 0, 'amount' => $m, 'kind' => 'supplier', 'category' => 'Повернення від постачальника', 'contact_id' => $r['supplier_id'], 'receipt_id' => $id, 'note' => "Повернення №$num"]);
             return ['id' => $id, 'num' => $num];
         });
     }
@@ -62,7 +66,7 @@ final class Returns {
         Auth::need('stock'); $q = n($d['qty'] ?? 0); if ($q <= 0) throw new UserError('Вкажіть кількість');
         return Db::tx(function () use ($d, $q) {
             $p = Db::one('SELECT * FROM products WHERE id=? FOR UPDATE', [(int)($d['id'] ?? 0)]) ?? throw new UserError('Товар не знайдено');
-            if ($q > $p['qty'] + 0.001) throw new UserError("На складі лише {$p['qty']} шт");
+            if ($q > $p['qty'] + 0.001) throw new UserError($p['qty'] > 0 ? "На складі лише {$p['qty']} шт" : 'Цього товару немає на складі');
             Products::move((int)$p['id'], -$q, 'writeoff', ['cost' => $p['cost'], 'note' => 'Списано: ' . (s($d['note'] ?? '', 200) ?: 'без причини')]);
             return ['id' => (int)$p['id']];
         });

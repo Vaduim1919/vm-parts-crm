@@ -117,7 +117,7 @@ final class More {
         $id = idOrNull($d['id'] ?? 0); if ($id) Db::run('UPDATE contact_cars SET car=?,vin=?,plate=? WHERE id=? AND contact_id=?', [...array_values($r), $id, $c]); else $id = Db::insert('contact_cars', $r + ['contact_id' => $c, 'created_at' => now()]);
         return ['id' => $id];
     }
-    static function carDelete(int $id): array { Db::run('DELETE FROM contact_cars WHERE id=?', [$id]); return ['ok' => true]; }
+    static function carDelete(int $id): array { Auth::need('delete'); Db::run('DELETE FROM contact_cars WHERE id=?', [$id]); return ['ok' => true]; }
     static function note(array $d): array { $c = (int)($d['id'] ?? 0); Db::val('SELECT 1 FROM contacts WHERE id=?', [$c]) ?? throw new UserError('Клієнта не знайдено'); if (($t = s($d['text'] ?? '', 3000)) === '') throw new UserError('Напишіть коментар'); return ['id' => Db::insert('contact_notes', ['contact_id' => $c, 'user_id' => Auth::id(), 'text' => $t, 'created_at' => now()])]; }
     static function noteDelete(int $id): array { $n = Db::one('SELECT * FROM contact_notes WHERE id=?', [$id]) ?? throw new UserError('Коментар не знайдено'); if ((int)$n['user_id'] !== Auth::id()) Auth::need('delete'); Db::run('DELETE FROM contact_notes WHERE id=?', [$id]); return ['ok' => true]; }
     /** Вставка з Excel: за списком артикулів віддає знайдені товари. */
@@ -131,7 +131,7 @@ final class More {
         return Db::tx(function () use ($d) {
             $r = Db::one('SELECT * FROM receipts WHERE id=? FOR UPDATE', [(int)($d['id'] ?? 0)]) ?? throw new UserError('Прихід не знайдено'); $u = []; Money::open($r['created_at']);
             if (array_key_exists('invoice', $d)) $u['invoice'] = s($d['invoice'], 60); if (array_key_exists('note', $d)) $u['note'] = s($d['note']);
-            if (preg_match('/^\d{4}-\d\d-\d\d$/', $t = (string)($d['date'] ?? '')) && $t !== substr($r['created_at'], 0, 10)) { if ($t > date('Y-m-d')) throw new UserError('Дата ще не настала'); Money::open($t); $u['created_at'] = $t . substr($r['created_at'], 10); }
+            if (($t = day($d['date'] ?? '')) !== '' && $t !== substr($r['created_at'], 0, 10)) { Money::open($t); $u['created_at'] = $t . substr($r['created_at'], 10); }
             if (array_key_exists('supplier_id', $d) && idOrNull($d['supplier_id']) !== idOrNull($r['supplier_id'])) {
                 if ($r['parent_id']) throw new UserError('Постачальник змінюється в самому приході'); $s = idOrNull($d['supplier_id']); if ($s) Db::val('SELECT 1 FROM contacts WHERE id=? AND is_supplier=1', [$s]) ?? throw new UserError('Постачальника не знайдено');
                 $u['supplier_id'] = $s; Db::run("UPDATE money SET contact_id=? WHERE kind='supplier' AND receipt_id IN(SELECT id FROM receipts WHERE id=? OR parent_id=?)", [$s, $r['id'], $r['id']]); Db::run('UPDATE receipts SET supplier_id=? WHERE parent_id=?', [$s, $r['id']]);
@@ -144,7 +144,7 @@ final class More {
         return Db::tx(function () use ($d) {
             $m = Db::one('SELECT * FROM money WHERE id=? FOR UPDATE', [(int)($d['id'] ?? 0)]) ?? throw new UserError('Операцію не знайдено'); Money::open($m['created_at']); $u = ['note' => s($d['note'] ?? $m['note'])];
             if (in_array($m['kind'], ['expense', 'income'], true) && !$m['staff_id'] && s($d['category'] ?? '') !== '') $u['category'] = s($d['category'], 80);
-            if (preg_match('/^\d{4}-\d\d-\d\d$/', $t = (string)($d['created_at'] ?? '')) && $t !== substr($m['created_at'], 0, 10)) { if ($t > date('Y-m-d')) throw new UserError('Дата ще не настала'); Money::open($t); $u['created_at'] = $t . substr($m['created_at'], 10); }
+            if (($t = day($d['created_at'] ?? '')) !== '' && $t !== substr($m['created_at'], 0, 10)) { Money::open($t); $u['created_at'] = $t . substr($m['created_at'], 10); }
             foreach (array_filter([(int)$m['id'], (int)$m['pair_id']]) as $i) Db::update('money', $i, $u); return ['id' => (int)$m['id']];
         });
     }

@@ -136,3 +136,5 @@ code,pre{background:var(--soft);padding:9px 11px;border-radius:8px;display:block
 .warn[role=status]{display:grid;gap:4px}details.sec>summary{cursor:pointer}details.sec ol{margin:10px 0 0;padding-left:20px;display:grid;gap:6px}
 .nag{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 20px 12px;padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--card)}.nag .sp{min-width:200px}
 @media(max-width:860px){.seg{max-width:100%;overflow-x:auto;scrollbar-width:none}.seg::-webkit-scrollbar{display:none}.seg>*{flex:none}.hd>.b{flex:1 1 calc(50% - 10px);justify-content:center;text-align:center}.hd>.sp{display:none}.kpi:not(.acc):not(.k3){grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.kpi:not(.acc):not(.k3)>div{padding:11px 12px}.kpi:not(.acc):not(.k3) b{font-size:19px}.nag{margin:0 12px 10px}.bot a{position:relative}}
+.ff > input.wide { min-width: 0; }
+@media (max-width: 600px) { .ff > input.wide { grid-column: 1 / -1; } }
