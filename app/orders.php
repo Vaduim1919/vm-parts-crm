@@ -55,7 +55,7 @@ final class Orders {
         }
         return [implode(' AND ', $w), $p];
     }
-    const CARD = "o.id,o.num,o.status_id,o.status_at,o.total,o.paid,o.source,o.ship,o.ship_city,o.ttn,o.track_text,o.track_code,o.arrived_at,o.pay,o.note,o.alert,o.car,o.created_at,o.profit,o.manager_id,o.legacy,c.name client,c.phone,
+    const CARD = "o.id,o.num,o.status_id,o.status_at,o.total,o.paid,o.source,o.ship,o.ship_city,o.ttn,o.track_text,o.track_code,o.arrived_at,o.pay,o.note,o.alert,o.car,o.created_at,o.profit,o.manager_id,o.legacy,(SELECT COUNT(*) FROM order_items z WHERE z.order_id=o.id AND z.buy='need') need_n,c.name client,c.phone,
         (SELECT x.name FROM order_items x WHERE x.order_id=o.id ORDER BY x.sort,x.id LIMIT 1) item,(SELECT COUNT(*) FROM order_items x WHERE x.order_id=o.id) items_n,(SELECT COUNT(*) FROM events e WHERE e.order_id=o.id AND e.kind='comment') comments,(SELECT MIN(t.due_at) FROM tasks t WHERE t.order_id=o.id AND t.done_at IS NULL) task_at,EXISTS(SELECT 1 FROM order_items x WHERE x.order_id=o.id AND x.ret>0) returned";
     const FROM = ' FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=o.client_id ';
 
@@ -243,9 +243,10 @@ final class Orders {
         $b = Db::col('SELECT DISTINCT buy FROM order_items WHERE order_id=?', [$id]);
         return in_array('need', $b, true) ? 'buy' : (in_array('ordered', $b, true) ? 'wait' : 'pack');
     }
-    static function reroute(int $id): void {
+    /** $got: товар щойно прийнято, тож нове замовлення вже в роботі й рухається далі саме. */
+    static function reroute(int $id, bool $got = false): void {
         $o = self::row($id);
-        if (in_array(self::statuses()[$o['status_id']]['code'], ['buy', 'wait'], true)) self::setStatus($id, (int)self::byCode(self::route($id))['id']);
+        if (in_array(self::statuses()[$o['status_id']]['code'], $got ? ['new', 'buy', 'wait'] : ['buy', 'wait'], true)) self::setStatus($id, (int)self::byCode(self::route($id))['id']);
     }
     /** Одна кнопка «наступний крок». */
     static function next(array $d): array {

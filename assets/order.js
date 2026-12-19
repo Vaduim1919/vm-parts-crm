@@ -2,7 +2,8 @@
 // Картка замовлення та все, що з неї відкривається.
 const NEXT = {new: 'Підтвердити', buy: 'Товар замовлено', wait: 'Товар прийшов', pack: 'Відправити', sent: 'Прибуло', arrived: 'Клієнт забрав', taken: 'Гроші отримано', returning: 'Посилка повернулась'};
 const HINT = {new: 'Перевірте товар і зателефонуйте клієнту', buy: 'Замовте товар у постачальника', wait: 'Коли товар привезуть, прийміть його на склад', pack: 'Зберіть посилку й відправте', sent: 'Статус оновить Нова Пошта', arrived: 'Чекаємо, поки клієнт забере', taken: 'Дочекайтесь грошей за накладеним платежем', returning: 'Заберіть посилку, товар повернеться на склад', done: 'Замовлення завершено', refused: 'Клієнт відмовився'};
-const nextT = o => o.ship === 'pickup' && st(o.status_id).code === 'pack' ? 'Видати клієнту' : NEXT[st(o.status_id).code];
+const noNeed = o => st(o.status_id).code === 'buy' && (o.items ? !o.items.some(i => i.buy === 'need') : o.need_n != null && !+o.need_n);
+const nextT = o => noNeed(o) ? 'До відправки' : o.ship === 'pickup' && st(o.status_id).code === 'pack' ? 'Видати клієнту' : NEXT[st(o.status_id).code];
 const BUY = {stock: ['Є на складі', 'g'], need: ['Треба замовити', 'w'], ordered: ['Їде від постачальника', ''], got: ['Прийшов', 'g']};
 const left = o => Math.max(0, Math.round((num(o.total) - num(o.paid)) * 100) / 100);
 
@@ -143,7 +144,7 @@ function Order({id, seed, close}) {
   const act = async (a, d, t) => { await api(a, d); t && say(t); await load(); changed(); };
   return html`<div class="ov" onMouseDown=${e => e.target === e.currentTarget && bye()}><div class="dr" role="dialog" aria-modal="true" aria-label=${id ? 'Замовлення ' + o.num : 'Нове замовлення'} style=${`--c:${s.color}`}>
   <header><div class="row nw"><h1 class="nwr">${id ? '№' + o.num : 'Нове замовлення'}</h1>${at >= 0 && SEQ.length > 1 && html`<span class="hop"><button class="b q ic" aria-label="Попереднє замовлення" disabled=${at < 1} onClick=${() => hop(-1)}>‹</button><span class="mut sm">${at + 1} з ${SEQ.length}</span><button class="b q ic" aria-label="Наступне замовлення" disabled=${at >= SEQ.length - 1} onClick=${() => hop(1)}>›</button></span>`}${id > 0 && html`<${Sel} v=${o.status_id} aria-label="Статус" style="width:auto;max-width:230px;font-weight:600" on=${async v => { try { if (dirty) await save(true); await act('orders.status', {id, status_id: v}, 'Статус змінено'); } catch (e) { fail(e); load(); } }} o=${B.statuses} /><span class="mut sm hp el">${fd(o.created_at)}${o.source ? ', ' + o.source : ''}</span>`}<span class="sp"></span>${id > 0 && html`<button class="b s" onClick=${() => smw(true)}>Написати</button><button class="b s" onClick=${() => slw(true)}>Посилання</button>`}${id > 0 && html`<a class="b s" target="_blank" href=${'print.php?t=invoice&id=' + id}>Друк</a>`}<${X} on=${bye} /></div>
-    ${id > 0 && NEXT[s.code] && html`<div class="step"><p><b>Що далі</b>${HINT[s.code] || ''}</p>${NEXT[s.code] && html`<${Btn} cls="p" on=${next}>${nextT(o)}<//>`}</div>`}
+    ${id > 0 && NEXT[s.code] && html`<div class="step"><p><b>Що далі</b>${noNeed(o) ? 'Товар уже є, збирайте посилку' : HINT[s.code] || ''}</p>${NEXT[s.code] && html`<${Btn} cls="p" on=${next}>${nextT(o)}<//>`}</div>`}
     ${o.alert && html`<div class="warn"><b>${o.alert}</b><span class="sp"></span><${Btn} cls="s" on=${() => act('orders.status', {id, status_id: code('refused').id}, 'Переведено у «Відмова»')}>Закрити як відмову<//><${Btn} cls="s q" on=${() => act('orders.alert', {id})}>Сховати<//></div>`}</header>
   <div class="bd"><div class="g2"><div class="col">
     ${!id && html`<${ClientBox} o=${o} cl=${cl} set=${set} />`}

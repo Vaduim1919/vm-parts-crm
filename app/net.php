@@ -88,8 +88,8 @@ final class NP {
     }
     const TTN = '/(?<!\d)(?:20[4-9]\d|59\d\d)\d{10}(?!\d)/';
     /** Підтягує ТТН з кабінету Нової Пошти до замовлень: за телефоном отримувача й датою. */
-    static function link(array $d): array {
-        Auth::need('settings'); @set_time_limit(600); $m = min(24, max(1, (int)($d['months'] ?? 12))); $docs = [];
+    static function link(array $d, bool $auto = false): array {
+        if (!$auto) Auth::need('settings'); @set_time_limit(600); $m = min(24, max(1, (int)($d['months'] ?? 12))); $docs = [];
         $one = isset($d['back']) ? min(24, max(0, (int)$d['back'])) : null; // по місяцю за запит, щоб сторінка не чекала довго
         for ($i = $one ?? 0; $i < ($one === null ? $m : $one + 1); $i++) {
             $a = strtotime(date('Y-m-01') . " -$i month"); $b = min(time() + 86400, strtotime(date('Y-m-t', $a)));
@@ -103,16 +103,22 @@ final class NP {
                 if (!$new) break; usleep(700000);
             }
         }
-        uasort($docs, fn($a, $b) => $a['at'] <=> $b['at']); $n = $was = 0; $no = [];
-        Db::tx(function () use ($docs, &$n, &$was, &$no) {
+        uasort($docs, fn($a, $b) => $a['at'] <=> $b['at']); $n = $was = 0; $no = $hit = [];
+        Db::tx(function () use ($docs, $auto, &$n, &$was, &$no, &$hit) {
             foreach ($docs as $x) {
                 if (Db::val('SELECT 1 FROM orders WHERE ttn=? LIMIT 1', [$x['n']])) { $was++; continue; }
-                $o = $x['phone'] === '' ? null : Db::one("SELECT o.id,o.total FROM orders o JOIN contacts c ON c.id=o.client_id WHERE (c.phone_n=? OR c.phone2=?) AND o.ttn='' AND o.ship IN('np','other') AND o.created_at<=? AND o.created_at>=? ORDER BY ABS(o.total-?)<1 DESC, o.created_at DESC LIMIT 1", [$x['phone'], phoneF($x['phone']), date('Y-m-d 23:59:59', $x['at']), date('Y-m-d 00:00:00', $x['at'] - 45 * 86400), $x['sum']]);
+                $o = $x['phone'] === '' ? null : Db::one("SELECT o.id,o.total FROM orders o JOIN contacts c ON c.id=o.client_id JOIN statuses s ON s.id=o.status_id WHERE " . ($auto ? "s.stage IN('new','work','ship') AND " : '') . " (c.phone_n=? OR c.phone2=?) AND o.ttn='' AND o.ship IN('np','other') AND o.created_at<=? AND o.created_at>=? ORDER BY ABS(o.total-?)<1 DESC, o.created_at DESC LIMIT 1", [$x['phone'], phoneF($x['phone']), date('Y-m-d 23:59:59', $x['at']), date('Y-m-d 00:00:00', $x['at'] - 45 * 86400), $x['sum']]);
                 if (!$o) { $no[] = $x['n']; continue; }
-                Db::update('orders', (int)$o['id'], ['ttn' => $x['n'], 'ttn_ref' => '', 'ship' => 'np']); Db::run('UPDATE orders SET ver=ver+1 WHERE id=? AND legacy=0', [$o['id']]); Orders::log((int)$o['id'], "ТТН {$x['n']} знайдено в Новій Пошті"); $n++;
+                Db::update('orders', (int)$o['id'], ['ttn' => $x['n'], 'ttn_ref' => '', 'ship' => 'np']); Db::run('UPDATE orders SET ver=ver+1 WHERE id=? AND legacy=0', [$o['id']]); Orders::log((int)$o['id'], "ТТН {$x['n']} знайдено в Новій Пошті"); $n++; $hit[] = (int)$o['id'];
             }
         });
+        if ($auto) foreach ($hit as $i) try { Prom::sendTtn($i); } catch (Throwable $e) { logErr('ttn→prom ' . $e->getMessage()); }
         return ['found' => count($docs), 'linked' => $n, 'was' => $was, 'left' => count($no), 'sample' => array_slice(array_reverse($no), 0, 50)];
+    }
+    /** ТТН, створені в кабінеті, самі потрапляють у замовлення. Запит робиться, лише коли є замовлення без ТТН. */
+    static function auto(): void {
+        if (!Db::val("SELECT 1 FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.ttn='' AND o.ship='np' AND s.stage IN('new','work','ship') AND o.created_at>? LIMIT 1", [date('Y-m-d', time() - 45 * 86400)])) return;
+        self::link(['back' => 0], true); if ((int)date('j') < 8) self::link(['back' => 1], true);
     }
     /** Клієнт забрав посилку: зараховує накладений платіж у вибрану касу. Повертає, у який статус перевести замовлення. */
     private static function received(array $o, array $t, int $code): string {

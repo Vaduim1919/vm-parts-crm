@@ -184,9 +184,12 @@ final class Products {
 }
 
 final class Purchase {
+    /** Клієнту вже поїхало, а приходу немає: склад іде в мінус, борг постачальнику не записано. */
+    const LATE = "o.legacy=0 AND s.stage IN('ship','done') AND i.qty>i.ret";
+    static function late(): int { return (int)Db::val("SELECT COUNT(*) FROM order_items i JOIN orders o ON o.id=i.order_id JOIN statuses s ON s.id=o.status_id WHERE i.buy IN('need','ordered') AND " . self::LATE); }
     /** Що треба замовити та що їде, згруповано за постачальником. */
     static function needs(): array {
-        $r = Db::all("SELECT i.id,i.order_id,i.product_id,i.sku,i.name,i.qty,i.price,i.cost,i.buy,i.supplier_id,c.name supplier,c.phone supplier_phone,o.num,o.created_at,k.name client FROM order_items i JOIN orders o ON o.id=i.order_id JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=i.supplier_id LEFT JOIN contacts k ON k.id=o.client_id WHERE i.buy IN('need','ordered') AND s.stage='work' ORDER BY c.name IS NULL DESC, c.name, i.id");
+        $r = Db::all("SELECT i.id,i.order_id,i.product_id,i.sku,i.name,IF(s.stage IN('ship','done'),i.qty-i.ret,i.qty) qty,i.price,i.cost,IF(s.stage IN('ship','done'),'late',i.buy) buy,i.supplier_id,c.name supplier,c.phone supplier_phone,o.num,o.created_at,k.name client FROM order_items i JOIN orders o ON o.id=i.order_id JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=i.supplier_id LEFT JOIN contacts k ON k.id=o.client_id WHERE i.buy IN('need','ordered') AND (s.stage='work' OR " . self::LATE . ") ORDER BY c.name IS NULL DESC, c.name, i.id");
         if (!Auth::can('profit')) foreach ($r as &$x) unset($x['cost']);
         $low = Db::all('SELECT p.id,p.sku,p.name,p.qty,p.min_qty,c.name supplier FROM products p LEFT JOIN contacts c ON c.id=p.supplier_id WHERE p.active=1 AND p.min_qty>0 AND p.qty<p.min_qty ORDER BY p.name LIMIT 200');
         return ['items' => $r, 'low' => $low];
@@ -241,14 +244,14 @@ final class Purchase {
                 Products::move((int)$pid, $qty, 'receipt', ['receipt_id' => $rid, 'cost' => $price, 'note' => "Прихід №$num"]);
                 $total += $qty * $price;
                 if ($it) {
-                    if ($qty + 0.001 < $it['qty']) throw new UserError("Для замовлення потрібно {$it['qty']} шт: {$it['name']}. Якщо прийшла частина, спершу розділіть позицію в замовленні.");
+                    if ($qty + 0.001 < $it['qty'] - $it['ret']) throw new UserError("Для замовлення потрібно {$it['qty']} шт: {$it['name']}. Якщо прийшла частина, спершу розділіть позицію в замовленні.");
                     Db::update('order_items', $it['id'], ['buy' => 'got'] + ($price > 0 ? ['cost' => $price] : []) + ($sup ? ['supplier_id' => $sup] : []));
                     Orders::log((int)$it['order_id'], "Прийшов товар: {$it['name']} (прихід №$num)");
                     $orders[$it['order_id']] = 1;
                 }
             }
             Db::update('receipts', $rid, ['total' => round($total, 2)]);
-            foreach (array_keys($orders) as $o) { Orders::recalc($o); Orders::reroute($o); }
+            foreach (array_keys($orders) as $o) { Orders::recalc($o); Orders::reroute($o, true); }
             if (n($d['paid'] ?? 0) > 0) Money::add(['account_id' => $d['account_id'] ?? 0, 'amount' => -n($d['paid']), 'kind' => 'supplier', 'category' => 'Оплата постачальнику', 'contact_id' => $sup, 'receipt_id' => $rid, 'note' => "Прихід №$num"]);
             return ['id' => $rid, 'num' => $num];
         });

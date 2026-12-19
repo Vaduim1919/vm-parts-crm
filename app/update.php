@@ -17,7 +17,9 @@ final class Update {
         Set::put('update', $r);
         return $r;
     }
-    static function info(): array { $u = Set::get('update') ?: []; $p = glob(dataDir('backups') . '/code-*.zip') ?: []; return ['current' => CRM_VERSION, 'version' => $u['version'] ?? '', 'new' => isset($u['version']) && version_compare($u['version'], CRM_VERSION, '>'), 'notes' => $u['notes'] ?? [], 'at' => $u['at'] ?? '', 'repo' => Set::get('gh_repo') ?: self::REPO, 'back' => $p ? substr(basename(end($p)), 5, -4) : '']; }
+    static function info(): array { $u = Set::get('update') ?: []; $p = self::olds(); return ['current' => CRM_VERSION, 'version' => $u['version'] ?? '', 'new' => isset($u['version']) && version_compare($u['version'], CRM_VERSION, '>'), 'notes' => $u['notes'] ?? [], 'at' => $u['at'] ?? '', 'repo' => Set::get('gh_repo') ?: self::REPO, 'back' => $p ? substr(basename($p[0]), 5, -4) : '']; }
+    /** Збережені версії, найновіша перша. За часом, бо за абеткою 1.10 стоїть перед 1.9. */
+    private static function olds(): array { $p = glob(dataDir('backups') . '/code-*.zip') ?: []; usort($p, fn($a, $b) => filemtime($b) <=> filemtime($a)); return $p; }
     private static function owner(): void { if ((Auth::$u['role'] ?? '') !== 'owner') throw new UserError('Оновлювати CRM може лише власник'); }
     private static function files(ZipArchive $z): array {
         $o = [];
@@ -49,9 +51,9 @@ final class Update {
         Backup::make();
         $b = new ZipArchive(); $bk = dataDir('backups') . '/code-' . CRM_VERSION . '.zip'; @unlink($bk); if ($b->open($bk, ZipArchive::CREATE) !== true) throw new UserError('Не вдалося зберегти копію поточної версії');
         foreach ($fs as $n) if (is_file($p = dirname(__DIR__) . "/$n")) $b->addFile($p, $n); $b->close();
-        foreach (array_slice(array_reverse(glob(dataDir('backups') . '/code-*.zip') ?: []), 5) as $o) @unlink($o);
+        foreach (array_slice(self::olds(), 5) as $o) @unlink($o);
         $n = self::unpack($tmp); @unlink($tmp);
         return ['version' => $v['version'], 'files' => $n];
     }
-    static function back(): array { self::owner(); $p = glob(dataDir('backups') . '/code-*.zip') ?: []; if (!$p) throw new UserError('Немає збереженої попередньої версії'); usort($p, fn($a, $b) => filemtime($b) <=> filemtime($a)); Set::unseal(); self::unpack($p[0]); @unlink($p[0]); return ['ok' => true]; }
+    static function back(): array { self::owner(); $p = self::olds(); if (!$p) throw new UserError('Немає збереженої попередньої версії'); Set::unseal(); self::unpack($p[0]); @unlink($p[0]); return ['ok' => true]; }
 }

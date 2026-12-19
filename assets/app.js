@@ -22,7 +22,7 @@ function App() {
   if (!sub) page.current = h === 'settings' && can('settings') ? 'settings' : nav.some(n => n[0] === h) ? h : 'orders';
   const pg = page.current, V = pg === 'settings' ? Settings : nav.find(n => n[0] === pg)[2], on = k => k === pg || (k === 'orders' && pg === 'list') || (k === 'stock' && ['receipts', 'counts'].includes(pg)), close = () => go(page.current);
   const seed = App.seed; if (h !== 'new') App.seed = null;
-  const cnt = {leads: B.due, tasks: B.todo}, sum = B.due + B.todo;
+  const cnt = {leads: B.due, tasks: B.todo, buy: B.late}, sum = B.due + B.todo;
   const find = v => { sq(v); if (v && !['orders', 'list'].includes(pg)) go('list'); };
   const extra = html`<button onClick=${() => { sm(false); sw(true); }}>Пароль і безпека</button><button onClick=${() => { const d = document.documentElement, t = d.dataset.theme === 'dark' ? 'light' : 'dark'; d.dataset.theme = t; try { localStorage.crmTheme = t; } catch {} sm(false); }}>Світла / темна тема</button><button onClick=${() => api('logout').then(() => { location.hash = ''; location.reload(); })}>Вийти</button>`;
   return html`<aside class="side"><a class="logo" href="#orders">VM Parts <i>CRM</i></a>${nav.filter(n => n[1]).map(n => html`<a class=${'n' + (on(n[0]) ? ' on' : '')} href=${'#' + n[0]}><${Ic} n=${n[0]} />${n[1]}${cnt[n[0]] > 0 && html`<span class="cnt">${cnt[n[0]]}</span>`}</a>`)}<span class="sp"></span>${can('settings') && html`<a class=${'n' + (pg === 'settings' ? ' on' : '')} href="#settings"><${Ic} n="settings" />Налаштування${B.update && html`<span class="cnt">1</span>`}</a>`}<button class="n" aria-expanded=${mn} onClick=${() => sm(!mn)}><${Ic} n="me" />${B.me.name.split(' ')[0]}</button></aside>

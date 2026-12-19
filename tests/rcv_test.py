@@ -5,7 +5,7 @@ g=A.j('orders.get',id=o);cid=g['client_id'];c=A.j('contacts.get',id=cid);ok(len(
 r=A.j('purchase.receive',supplier_id=sup[0]['id'],lines=[dict(item_id=c['needs'][0]['id'],product_id=c['needs'][0]['product_id'],qty=3,price=200),dict(name='Товар Б',sku='RCV-B',qty=1,price=50,sale=90,to_order=o),dict(name='Товар В',sku='RCV-C',qty=4,price=10,to_order='')])
 g=A.j('orders.get',id=o);I=g['items'];ok([i['buy'] for i in I]==['got','got'] and g['total']==690 and g['cost']==450 and g['profit']==240 and I[1]['supplier_id']==sup[0]['id'],'замовлення',[(i['name'],i['buy'],i['price'],i['cost']) for i in I]+[g['total'],g['cost']])
 ok(A.j('receipts.get',id=r['id'])['total']==690,'сума приходу');ok(A.j('contacts.get',id=cid)['needs']==[],'порожньо')
-A.j('orders.next',id=o,**{'from':'new'});st=A.j('orders.get',id=o)['status_id'];ok(st==S['pack'],'у відправку')
+st=A.j('orders.get',id=o)['status_id'];ok(st==S['pack'],'у відправку')
 q=lambda s:A.j('products.list',q=s)['rows'][0];ok((q('RCV-A')['qty'],q('RCV-B')['qty'],q('RCV-C')['qty'])==(3,1,4),'склад')
 A.j('orders.status',id=o,status_id=S['sent']);ok((q('RCV-A')['qty'],q('RCV-B')['qty'])==(1,0),'списано')
 ok(A('purchase.receive',lines=[dict(name='Г',sku='RCV-G',qty=1,price=1,to_order=o)]).status_code==422 and A.j('products.list',q='RCV-G')['rows']==[],'відправлене')
