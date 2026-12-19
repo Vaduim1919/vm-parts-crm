@@ -6,12 +6,69 @@ DOCS=[]
 LIM=[]
 CNT=[0]
 FILE=[b''];CH=[b'']
+NV={};CB={'shift':None,'R':{},'C':{},'mode':'','n':0};import uuid,time
+def cbx(s,b=None):
+    p=s.path[4:].split('?')[0];m=s.command
+    if b is not None: LOG.append([m+' '+p,b])
+    if CB['mode']=='down' and not p.startswith('/cashier'): return s.r({},503)
+    if p=='/cashier/signinPinCode': return s.r({'access_token':'tk'}) if b.get('pin_code')=='1234' and s.headers.get('X-License-Key')=='lic' else s.r({'message':'Невірний PIN'},403)
+    if s.headers.get('Authorization')!='Bearer tk': return s.r({'message':'no auth'},401)
+    if p=='/cashier/shift': return s.r(CB['shift'] if CB['shift'] and CB['shift']['status']!='CLOSED' else None)
+    if p=='/cash-registers/info': return s.r({'fiscal_number':'TEST777','is_test':True})
+    if p=='/shifts': CB['shift']={'id':b['id'],'status':'CREATED','opened_at':time.strftime('%Y-%m-%dT%H:%M:%S+00:00',time.gmtime())};return s.r(CB['shift'],202)
+    if p=='/shifts/close': CB['shift']['status']='CLOSED';return s.r(CB['shift'],202)
+    if p.startswith('/shifts/'):
+        x=dict(CB['shift'] or {});
+        if CB['shift']['status']=='CREATED': CB['shift']['status']='OPENED'
+        return s.r(x)
+    def mk(i,v): CB['n']+=1;CB['R'][i]={'id':i,'status':'CREATED','fiscal_code':None,'sum':v};return CB['R'][i]
+    if m=='GET' and p.endswith('/pdf'): d=b'%PDF-1.4 check';s.send_response(200);s.send_header('Content-Length',str(len(d)));s.end_headers();s.wfile.write(d);return
+    if m=='GET':
+        r=CB['R'].get(p.split('/')[-1])
+        if not r: return s.r({'message':'нема'},404)
+        if r['status']=='CREATED': r.update(status='DONE',fiscal_code='FN%d'%CB['n'])
+        return s.r(r)
+    if not CB['shift'] or CB['shift']['status']!='OPENED': return s.r({'message':'Зміну не відкрито','code':'shift.not_opened'},400)
+    if CB['mode']=='bad': return s.r({'message':'Касу заблоковано','code':'x'},400)
+    pay=sum(x['value'] for x in b.get('payments',[]));tot=round(sum(round(g['good']['price']*g['quantity']/1000) for g in b.get('goods',[]))-sum(d['value'] for d in b.get('discounts',[])))
+    if b.get('id') in CB['R']: return s.r({'message':'вже є','code':'receipt.already_exists'},400)
+    if p=='/receipts/sell':
+        if pay!=tot: return s.r({'message':'Сума оплат не дорівнює сумі чека'},400)
+        r=mk(b['id'],pay)
+        if CB['mode']=='lost': CB['mode']='';return s.r({},504)
+        return s.r(r,201)
+    if p=='/prepayment-receipts':
+        if pay>=tot: return s.r({'message':'забагато'},400)
+        CB['C'][b['custom_relation_id']]=[tot,pay,[b['id']]];return s.r(mk(b['id'],pay),201)
+    c=CB['C'].get(p.split('/')[2])
+    if not c: return s.r({'message':'ланцюжка немає'},404)
+    if p.endswith('/return'): c[0]=-1;return s.r([mk(str(uuid.uuid4()),c[1])],201)
+    if c[1]+pay>c[0]: return s.r({'message':'already paid','code':'prepayment.already_paid'},400)
+    c[1]+=pay;return s.r(mk(b['id'],pay),201)
+def nvp(s,raw):
+    import base64,subprocess
+    open('/tmp/nv.b','wb').write(raw);open('/tmp/nv.s','wb').write(base64.b64decode(s.headers.get('x-sign','')))
+    if subprocess.run(['openssl','dgst','-sha256','-verify','/tmp/nv.pub','-signature','/tmp/nv.s','/tmp/nv.b'],capture_output=True).returncode: return s.r({'error':'bad sign'},401)
+    b=json.loads(raw);p=s.path[6:];LOG.append(['NV '+p,b])
+    if b['merchant_id']!='2': return s.r({'error':'merchant'},403)
+    if p=='/session': i=str(uuid.uuid4());NV[i]={'id':i,'status':'created','amount':'0'};return s.r({'id':i,'metadata':b.get('metadata')})
+    x=NV.get(b['session_id'])
+    if not x: return s.r({'error':'SessionNotFoundError'},404)
+    if p=='/payment': x['amount']='%.2f'%b['amount'];return s.r({'id':x['id'],'url':'http://127.0.0.1:8091/payhere/'+x['id']})
+    if p=='/get-status': return s.r(x)
+    if p=='/expire':
+        if x['status'] not in('created','failed'): return s.r({'error':'cannot'},400)
+        x['status']='expired';return s.r(None)
+    if p=='/void': x['status']='voided';return s.r(None)
 class H(BaseHTTPRequestHandler):
     def log_message(s,*a):pass
     def r(s,o,c=200):
         b=json.dumps(o).encode();s.send_response(c);s.send_header('Content-Type','application/json');s.send_header('Content-Length',str(len(b)));s.end_headers();s.wfile.write(b)
     def do_GET(s):
         if s.path=='/_log': return s.r(LOG)
+        if s.path=='/_nv': return s.r(NV)
+        if s.path=='/_cb': return s.r(CB)
+        if s.path.startswith('/cbx/'): return cbx(s)
         if s.path=='/_file': s.send_response(200);s.send_header('Content-Length',str(len(FILE[0])));s.end_headers();s.wfile.write(FILE[0]);return
         if s.path=='/_chat': return s.r({'t':CH[0].decode('utf-8','ignore')})
         if 'orders/list' in s.path:
@@ -53,7 +110,14 @@ class H(BaseHTTPRequestHandler):
         raw=s.rfile.read(int(s.headers['Content-Length']))
         if s.path.endswith('/sendDocument'):
             i=raw.find(b'PK\x03\x04');FILE[:]=[raw[i:raw.rfind(b'\r\n--')]];CH[:]=[raw[:i]];return s.r({'ok':True})
+        if s.path.startswith('/nv/v1/'): return nvp(s,raw)
         b=json.loads(raw or '{}')
+        if s.path.startswith('/cbx/'): return cbx(s,b)
+        if s.path=='/_nv': NV[b['id']].update(b); return s.r({})
+        if s.path=='/_cb':
+            if 'old' in b: CB['shift']['opened_at']='2026-12-01T08:00:00+00:00'
+            else: CB.update(b)
+            return s.r({})
         if s.path=='/_lim': LIM[:]=[1]*b['n']; return s.r({})
         if s.path=='/_docs': DOCS[:]=b; return s.r({})
         if s.path=='/_tr': TR.update(b); return s.r({})

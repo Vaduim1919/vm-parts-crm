@@ -1,7 +1,7 @@
 <?php
 // Основа: база, налаштування, сесія, відповіді.
 declare(strict_types=1);
-const CRM_VERSION = '1.11.0';
+const CRM_VERSION = '1.12.0';
 const CRM_NAME = 'VM Parts CRM';
 mb_internal_encoding('UTF-8');
 date_default_timezone_set(in_array('Europe/Kyiv', DateTimeZone::listIdentifiers(), true) ? 'Europe/Kyiv' : 'Europe/Kiev');
@@ -118,7 +118,7 @@ final class Db {
 }
 
 final class Set {
-    const SECRET = ['np_key', 'tg_token', 'prom', 'ro_key', 'bk_pass']; // у базі й копіях лежать зашифрованими
+    const SECRET = ['np_key', 'tg_token', 'prom', 'ro_key', 'bk_pass', 'nv_key', 'cb_key', 'cb_pin']; // у базі й копіях лежать зашифрованими
     private static ?array $c = null;
     static function all(): array {
         if (self::$c === null) { self::$c = []; foreach (Db::all('SELECT k,v FROM settings') as $r) { $v = json_decode($r['v'], true); if (is_array($v) && isset($v['$enc'])) $v = json_decode((string)Sec::open((string)$v['$enc']), true); self::$c[$r['k']] = $v; } }

@@ -31,7 +31,7 @@ final class NP {
     }
     static function create(array $d): array {
         if (!Db::val('SELECT GET_LOCK(?,0)', ['vmcrm_ttn_' . (int)($d['id'] ?? 0)])) throw new UserError('ТТН для цього замовлення вже створюється'); // подвійне натискання не створить дві ТТН
-        $o = Orders::row((int)$d['id']);
+        $o = Orders::row((int)$d['id']); if (n($d['cod'] ?? 0) > 0) { NvPay::close((int)$o['id']); $o = Orders::row((int)$d['id']); if (n($d['cod']) > round($o['total'] - $o['paid'], 2) + 1 && Db::val("SELECT 1 FROM nvpay WHERE order_id=? AND status='paid'", [$o['id']])) throw new UserError('Клієнт уже заплатив частину онлайн. Накладений платіж має бути не більший за ' . money(max(0, $o['total'] - $o['paid']))); }
         if ($o['ttn']) throw new UserError('У замовленні вже є ТТН ' . $o['ttn']);
         foreach (['np_sender', 'np_contact', 'np_city_ref', 'np_wh_ref'] as $k) if (!Set::get($k)) throw new UserError('Заповніть відправника в налаштуваннях Нової Пошти');
         $city = s($d['city_ref'] ?? $o['ship_city_ref'], 40); $wh = s($d['wh_ref'] ?? $o['ship_wh_ref'], 40);
@@ -136,6 +136,7 @@ final class NP {
         $sum = $has ? min($left, $cod) : $left;
         $acc = (int)Set::get('np_acc', 0); if (!$acc || !Db::val('SELECT 1 FROM accounts WHERE id=? AND active=1', [$acc])) $acc = (int)Db::val("SELECT id FROM accounts WHERE active=1 ORDER BY kind='bank' DESC,sort,id LIMIT 1");
         Orders::pay(['id' => (int)$o['id'], 'amount' => $sum, 'account_id' => $acc, 'note' => "Нова Пошта, ТТН {$o['ttn']}"]);
+        Fisc::auto((int)$o['id'], $sum, 'cod');
         if (Set::get('tg_paid', '1') === '1') TG::send("💰 Посилку забрали, зараховано " . money($sum) . "\nЗамовлення №{$o['num']}, {$o['client']}");
         return $sum + 0.01 >= $left ? 'done' : 'taken';
     }

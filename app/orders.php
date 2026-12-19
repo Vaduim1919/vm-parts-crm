@@ -101,6 +101,8 @@ final class Orders {
         $o['events'] = Db::all('SELECT e.*, u.name user FROM events e LEFT JOIN users u ON u.id=e.user_id WHERE e.order_id=? ORDER BY e.id DESC', [$id]);
         $o['files'] = Db::all('SELECT id,name,mime,size,created_at FROM files WHERE order_id=? ORDER BY id', [$id]);
         $o['pays'] = Db::all('SELECT m.id,m.amount,m.kind,m.category,m.note,m.created_at,a.name account FROM money m JOIN accounts a ON a.id=m.account_id WHERE m.order_id=? ORDER BY m.id', [$id]);
+        $o['nv'] = Db::all("SELECT id,amount,status,created_at,paid_at FROM nvpay WHERE order_id=? AND status<>'expired' ORDER BY id DESC LIMIT 5", [$id]);
+        $o['fis'] = Db::all('SELECT id,kind,amount,ret,how,status,err,fcode,rel,created_at,done_at FROM fiscal WHERE order_id=? ORDER BY id', [$id]); $o['fis_left'] = max(0, round($o['total'] - Fisc::issued($id), 2));
         $o['tasks'] = Tasks::forOrder($id);
         return self::hide($o);
     }
@@ -309,6 +311,7 @@ final class Orders {
         Db::tx(function () use ($id) {
             $o = self::row($id);
             if (Db::val('SELECT 1 FROM money WHERE order_id=? LIMIT 1', [$id])) throw new UserError('У замовленні є оплати. Спершу видаліть їх або переведіть замовлення у «Відмова».');
+            if (Db::val('SELECT 1 FROM fiscal WHERE order_id=? LIMIT 1', [$id]) || Db::val("SELECT 1 FROM nvpay WHERE order_id=? AND status<>'expired' LIMIT 1", [$id])) throw new UserError('За замовленням є чек або онлайн-оплата. Переведіть його у «Відмова».');
             foreach (Db::all("SELECT product_id, SUM(qty) qty FROM stock_moves WHERE order_id=? AND kind='order' GROUP BY product_id", [$id]) as $r) if ($r['qty'] != 0) Products::move((int)$r['product_id'], -$r['qty'], 'fix', ['note' => "Видалено замовлення №{$o['num']}"]);
             Db::run('UPDATE stock_moves SET order_id=NULL WHERE order_id=?', [$id]);
             foreach (Db::all('SELECT path FROM files WHERE order_id=?', [$id]) as $f) @unlink(dataDir('files') . '/' . $f['path']);

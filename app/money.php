@@ -109,15 +109,15 @@ final class Leads {
 }
 
 final class Admin {
-    const SECRET = ['np_key', 'tg_token', 'bk_pass'];
-    const OWNER = ['bk_on', 'bk_pass', 'lock_date', 'idle_h']; // захист змінює лише власник
+    const SECRET = ['np_key', 'tg_token', 'bk_pass', 'nv_key', 'cb_key', 'cb_pin'];
+    const OWNER = ['bk_on', 'bk_pass', 'lock_date', 'idle_h', 'nv_on', 'nv_id', 'nv_key', 'nv_mode', 'nv_acc', 'nv_fee', 'nv_cod', 'cb_on', 'cb_key', 'cb_pin', 'cb_net', 'cb_cod', 'cb_tax', 'cb_lab']; // захист і гроші клієнтів змінює лише власник
     const OPEN = ['company', 'company_phone', 'company_address', 'company_req', 'company_email', 'num_prefix', 'pub_client', 'warranty', 'sources', 'stuck_days', 'order_start', 'expense_cats', 'ret_reasons', 'gh_repo',
         'np_key', 'np_sender', 'np_contact', 'np_phone', 'np_city', 'np_city_ref', 'np_wh', 'np_wh_ref', 'np_payer', 'np_cod', 'np_descr', 'np_weight', 'np_pay', 'np_acc', 'tg_paid',
-        'tg_token', 'tg_chat', 'tg_orders', 'tg_daily', 'prom_ack', 'prom_ttn', 'bk_on', 'bk_pass', 'lock_date', 'idle_h'];
+        'tg_token', 'tg_chat', 'tg_orders', 'tg_daily', 'prom_ack', 'prom_ttn', 'bk_on', 'bk_pass', 'lock_date', 'idle_h', 'nv_on', 'nv_id', 'nv_key', 'nv_mode', 'nv_acc', 'nv_fee', 'nv_cod', 'cb_on', 'cb_key', 'cb_pin', 'cb_net', 'cb_cod', 'cb_tax', 'cb_lab'];
     static function settings(): array {
         Auth::need('settings');
         $a = Set::all(); $o = [];
-        foreach (self::OPEN as $k) $o[$k] = in_array($k, self::SECRET, true) ? (!empty($a[$k]) ? '••••' . ($k === 'bk_pass' ? '' : substr($a[$k], -4)) : '') : ($a[$k] ?? '');
+        foreach (self::OPEN as $k) $o[$k] = in_array($k, self::SECRET, true) ? (!empty($a[$k]) ? '••••' . (in_array($k, ['bk_pass', 'nv_key', 'cb_pin'], true) ? '' : substr($a[$k], -4)) : '') : ($a[$k] ?? '');
         $o['prom'] = array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name'], 'on' => $c['on'], 'token' => $c['token'] ? '••••' . substr($c['token'], -4) : '', 'last' => $c['last'] ?? '', 'error' => $c['error'] ?? ''], $a['prom'] ?? []);
         $o['logo'] = (string)Set::get('logo', '') !== '' ? substr(md5((string)Set::get('logo')), 0, 8) : '';
         $o['msgs'] = Msg::all(); $o['markup'] = Set::get('markup') ?: [];
@@ -130,6 +130,7 @@ final class Admin {
             if (!array_key_exists($k, $d)) continue;
             if (Auth::$u['role'] !== 'owner' && (in_array($k, self::OWNER, true) || in_array($k, ['tg_token', 'tg_chat'], true) && Set::get('bk_on') === '1')) continue;
             if ($k === 'lock_date' && $d[$k] !== '' && (!preg_match('/^\d{4}-\d\d-\d\d$/', (string)$d[$k]) || $d[$k] >= date('Y-m-d'))) throw new UserError('Закрити можна лише минулі дні');
+            if ($k === 'nv_key' && !str_starts_with((string)$d[$k], '••••') && trim((string)$d[$k]) !== '' && !@openssl_pkey_get_private((string)$d[$k])) throw new UserError('Це не приватний ключ. Відкрийте файл .pem і скопіюйте весь текст від BEGIN до END.');
             if ($k === 'bk_pass' && !str_starts_with((string)$d[$k], '••••') && $d[$k] !== '' && mb_strlen((string)$d[$k]) < 10) throw new UserError('Пароль копії має бути не коротший за 10 символів');
             if ($k === 'gh_repo' && (Auth::$u['role'] !== 'owner' || !preg_match('~^([\w.-]+/[\w.-]+)?$~', (string)$d[$k]))) continue; // звідки беруться оновлення, вирішує власник
             if (in_array($k, self::SECRET, true) && str_starts_with((string)$d[$k], '••••')) continue;
