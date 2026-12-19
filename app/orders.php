@@ -296,7 +296,7 @@ final class Orders {
     }
     static function unpay(array $d): array {
         $m = Db::one("SELECT * FROM money WHERE id=? AND kind='order'", [(int)$d['id']]) ?? throw new UserError('Оплату не знайдено');
-        Auth::need('delete');
+        Auth::need('delete'); Money::open($m['created_at']);
         Db::tx(function () use ($m) {
             Db::run('DELETE FROM money WHERE id=?', [$m['id']]);
             self::log((int)$m['order_id'], 'Видалено оплату ' . money($m['amount']), 'pay');

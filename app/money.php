@@ -7,10 +7,12 @@ final class Money {
         $bal = Auth::can('money') ? ',COALESCE((SELECT SUM(amount) FROM money m WHERE m.account_id=a.id),0) balance' : '';
         return Db::all("SELECT a.id,a.name,a.kind,a.active$bal FROM accounts a WHERE a.active=1 ORDER BY a.sort,a.id");
     }
+    /** Закритий період: після звірки старі гроші й приходи не змінює ніхто, доки власник не відкриє дату. */
+    static function open(string $at): void { $l = (string)Set::get('lock_date', ''); if ($l !== '' && substr($at, 0, 10) <= $l) throw new UserError('Період до ' . date('d.m.Y', strtotime($l)) . ' закрито. Відкрити його може власник: Налаштування → Безпека.'); }
     static function add(array $d): int {
         $a = self::account((int)($d['account_id'] ?? 0));
         if (n($d['amount']) == 0) throw new UserError('Вкажіть суму');
-        $at = s($d['created_at'] ?? '');
+        $at = s($d['created_at'] ?? ''); if (preg_match('/^\d{4}-\d\d-\d\d$/', $at)) self::open($at);
         return Db::insert('money', ['account_id' => $a['id'], 'amount' => n($d['amount']), 'kind' => $d['kind'], 'category' => s($d['category'] ?? '', 80), 'order_id' => idOrNull($d['order_id'] ?? 0), 'receipt_id' => idOrNull($d['receipt_id'] ?? 0), 'contact_id' => idOrNull($d['contact_id'] ?? 0), 'pair_id' => idOrNull($d['pair_id'] ?? 0), 'note' => s($d['note'] ?? ''), 'user_id' => Auth::id(), 'created_at' => preg_match('/^\d{4}-\d\d-\d\d$/', $at) ? ($at === date('Y-m-d') ? now() : "$at 12:00:00") : now()]);
     }
     static function save(array $d): array {
@@ -53,7 +55,7 @@ final class Money {
     static function delete(int $id): array {
         Auth::need('money'); Auth::need('delete');
         $m = Db::one('SELECT * FROM money WHERE id=?', [$id]) ?? throw new UserError('Операцію не знайдено');
-        if ($m['kind'] === 'order') return Orders::unpay(['id' => $id]);
+        if ($m['kind'] === 'order') return Orders::unpay(['id' => $id]); self::open($m['created_at']);
         Db::run('DELETE FROM money WHERE id=? OR id=?', [$id, $m['pair_id'] ?? 0]);
         return ['ok' => true];
     }
@@ -107,14 +109,15 @@ final class Leads {
 }
 
 final class Admin {
-    const SECRET = ['np_key', 'tg_token'];
+    const SECRET = ['np_key', 'tg_token', 'bk_pass'];
+    const OWNER = ['bk_on', 'bk_pass', 'lock_date', 'idle_h']; // захист змінює лише власник
     const OPEN = ['company', 'company_phone', 'company_address', 'company_req', 'company_email', 'num_prefix', 'pub_client', 'warranty', 'sources', 'stuck_days', 'order_start', 'expense_cats', 'ret_reasons', 'gh_repo',
         'np_key', 'np_sender', 'np_contact', 'np_phone', 'np_city', 'np_city_ref', 'np_wh', 'np_wh_ref', 'np_payer', 'np_cod', 'np_descr', 'np_weight', 'np_pay', 'np_acc', 'tg_paid',
-        'tg_token', 'tg_chat', 'tg_orders', 'tg_daily', 'prom_ack', 'prom_ttn'];
+        'tg_token', 'tg_chat', 'tg_orders', 'tg_daily', 'prom_ack', 'prom_ttn', 'bk_on', 'bk_pass', 'lock_date', 'idle_h'];
     static function settings(): array {
         Auth::need('settings');
         $a = Set::all(); $o = [];
-        foreach (self::OPEN as $k) $o[$k] = in_array($k, self::SECRET, true) ? (!empty($a[$k]) ? '••••' . substr($a[$k], -4) : '') : ($a[$k] ?? '');
+        foreach (self::OPEN as $k) $o[$k] = in_array($k, self::SECRET, true) ? (!empty($a[$k]) ? '••••' . ($k === 'bk_pass' ? '' : substr($a[$k], -4)) : '') : ($a[$k] ?? '');
         $o['prom'] = array_map(fn($c) => ['id' => $c['id'], 'name' => $c['name'], 'on' => $c['on'], 'token' => $c['token'] ? '••••' . substr($c['token'], -4) : '', 'last' => $c['last'] ?? '', 'error' => $c['error'] ?? ''], $a['prom'] ?? []);
         $o['logo'] = (string)Set::get('logo', '') !== '' ? substr(md5((string)Set::get('logo')), 0, 8) : '';
         $o['msgs'] = Msg::all(); $o['markup'] = Set::get('markup') ?: [];
@@ -125,6 +128,9 @@ final class Admin {
         Auth::need('settings');
         foreach (self::OPEN as $k) {
             if (!array_key_exists($k, $d)) continue;
+            if (Auth::$u['role'] !== 'owner' && (in_array($k, self::OWNER, true) || in_array($k, ['tg_token', 'tg_chat'], true) && Set::get('bk_on') === '1')) continue;
+            if ($k === 'lock_date' && $d[$k] !== '' && (!preg_match('/^\d{4}-\d\d-\d\d$/', (string)$d[$k]) || $d[$k] >= date('Y-m-d'))) throw new UserError('Закрити можна лише минулі дні');
+            if ($k === 'bk_pass' && !str_starts_with((string)$d[$k], '••••') && $d[$k] !== '' && mb_strlen((string)$d[$k]) < 10) throw new UserError('Пароль копії має бути не коротший за 10 символів');
             if ($k === 'gh_repo' && (Auth::$u['role'] !== 'owner' || !preg_match('~^([\w.-]+/[\w.-]+)?$~', (string)$d[$k]))) continue; // звідки беруться оновлення, вирішує власник
             if (in_array($k, self::SECRET, true) && str_starts_with((string)$d[$k], '••••')) continue;
             Set::put($k, is_array($d[$k]) ? array_values(array_filter(array_map(fn($x) => s($x, 80), $d[$k]), fn($x) => $x !== '')) : s($d[$k], 5000));
@@ -154,7 +160,7 @@ final class Admin {
         elseif (!$id) throw new UserError('Вкажіть пароль');
         if ($me && !empty($d['totp_off'])) $r += ['totp' => '', 'recovery' => null];
         if ($id) Db::update('users', $id, $r); else $id = Db::insert('users', $r);
-        if ($id === Auth::id() && isset($r['pass'])) { session_start(); $_SESSION['ph'] = substr(hash('sha256', $r['pass']), 0, 24); session_write_close(); }
+        if ($id === Auth::id() && isset($r['pass'])) { session_start(); $_SESSION['ph'] = substr(hash('sha256', $r['pass']), 0, 24); session_write_close(); } elseif ($id && (isset($r['pass']) || !$r['active'])) Db::run('DELETE FROM logins WHERE user_id=?', [$id]);
         return ['id' => $id];
     }
     static function status(array $d): array {
@@ -197,7 +203,7 @@ final class Backup {
         $g = gzopen("$f.tmp", 'wb6') ?: throw new UserError('Не вдалося записати копію: перевірте права на папку даних');
         gzwrite($g, "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET sql_mode='NO_AUTO_VALUE_ON_ZERO';\n");
         $tables = array_unique(Db::col('SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()'));
-        preg_match_all('/CREATE TABLE (\w+)/', file_get_contents(__DIR__ . '/schema.php'), $own); $own[1] = array_diff($own[1], ['ro_raw']); // лише таблиці CRM
+        preg_match_all('/CREATE TABLE (\w+)/', file_get_contents(__DIR__ . '/schema.php'), $own); $own[1] = array_diff($own[1], ['ro_raw', 'once']); // лише таблиці CRM
         foreach (array_intersect($own[1], $tables) as $t) {
             gzwrite($g, "DROP TABLE IF EXISTS `$t`;\n" . Db::one("SHOW CREATE TABLE `$t`")['Create Table'] . ";\n");
             $off = 0; $key = $t === 'settings' ? 'k' : 'id';
@@ -207,8 +213,23 @@ final class Backup {
                 $off += 500;
             } while (count($rows) === 500);
         }
-        gzclose($g); @chmod("$f.tmp", 0600); rename("$f.tmp", $f);
+        gzwrite($g, "-- кінець копії\n"); gzclose($g); @chmod("$f.tmp", 0600);
+        $z = gzopen("$f.tmp", 'rb'); $end = ''; while ($z && !gzeof($z)) { $b = (string)gzread($z, 1048576); if ($b === '') break; $end = substr($end . $b, -60); } if ($z) gzclose($z); // копія, яку не можна прочитати, гірша за її відсутність
+        if (!str_contains($end, '-- кінець копії')) { @unlink("$f.tmp"); throw new UserError('Копія записалася не повністю. Перевірте вільне місце на хостингу.'); }
+        rename("$f.tmp", $f);
         foreach (array_slice(self::list(), 14) as $old) @unlink(dataDir('backups') . '/' . $old['name']);
         return basename($f);
+    }
+    /** Найсвіжіша копія в архіві з паролем іде в Telegram: якщо хостинг зникне, база лишиться у вас. */
+    static function send(): array {
+        if (Set::get('bk_on') !== '1') throw new UserError('Спершу ввімкніть надсилання, задайте пароль і збережіть');
+        $pw = (string)Set::get('bk_pass', ''); if (mb_strlen($pw) < 10) throw new UserError('Задайте пароль архіву, не коротший за 10 символів');
+        if (!class_exists('ZipArchive') || !method_exists('ZipArchive', 'setEncryptionName')) throw new UserError('На хостингу PHP не вміє створювати архіви з паролем');
+        $l = self::list()[0]['name'] ?? self::make(); $src = dataDir('backups') . "/$l"; $zf = dataDir('tmp') . '/' . preg_replace('/-[a-f0-9]{12}\.sql\.gz$/', '', $l) . '.zip'; @unlink($zf);
+        $z = new ZipArchive(); if ($z->open($zf, ZipArchive::CREATE) !== true) throw new UserError('Не вдалося створити архів');
+        $z->addFile($src, 'crm.sql.gz'); $z->setCompressionName('crm.sql.gz', ZipArchive::CM_STORE); if (!$z->setEncryptionName('crm.sql.gz', ZipArchive::EM_AES_256, $pw)) { $z->unchangeAll(); $z->close(); throw new UserError('Не вдалося зашифрувати архів'); }
+        $z->close(); @chmod($zf, 0600);
+        try { if (filesize($zf) > 49e6) throw new UserError('Копія більша за 49 МБ, Telegram її не прийме. Завантажуйте її вручну.'); TG::file($zf, 'Копія бази ' . CRM_NAME . ', ' . date('d.m.Y') . '. Відкривається паролем архіву (7-Zip або WinRAR).'); } finally { @unlink($zf); }
+        Set::put('bk_at', now()); return ['at' => now()];
     }
 }

@@ -24,9 +24,10 @@ function Win({w, close}) {
   return w.w === 'pay' ? html`<${PayWin} o=${o} c=${w.c} close=${close} done=${done} />` : w.w === 'ship' ? html`<${ShipWin} o=${o} close=${close} done=${done} />` : html`<${RecvWin} o=${o} close=${close} done=${done} />`;
 }
 function PayWin({o, c, close, done}) {
+  const rid = useRid();
   const [a, sa] = useState(left(o)), [acc, sc] = useState(defAcc(o.pay)), [note, sn] = useState('');
   const t = c ? (c === 'arrived' ? 'Клієнт забрав посилку' : c === 'pack' ? 'Видача клієнту' : 'Гроші отримано') : 'Прийняти оплату';
-  const run = async amt => { if (c) await api('orders.next', {id: o.id, from: c, amount: amt, account_id: acc}); else await api('orders.pay', {id: o.id, amount: amt, account_id: acc, note}); done(); };
+  const run = async amt => { if (c) await api('orders.next', {id: o.id, from: c, amount: amt, account_id: acc}); else await api('orders.pay', {rid, id: o.id, amount: amt, account_id: acc, note}); done(); };
   return html`<${Dlg} title=${t} close=${close} foot=${html`${c && c !== 'taken' && html`<${Btn} on=${() => run(0)}>Гроші ще не прийшли<//>`}<${Btn} cls="p" on=${() => run(a)}>Прийняти ${fm(a)}<//>`}>
     <p>Замовлення №${o.num}, сума ${fm(o.total)}${num(o.paid) ? `, уже оплачено ${fm(o.paid)}` : ''}.</p>
     <div class="ff"><${F} l="Сума, ₴"><${Num} v=${a} on=${sa} autofocus /><//><${F} l="Куди прийшли гроші"><${Sel} v=${acc} on=${sc} o=${B.accounts} /><//></div>
@@ -129,15 +130,15 @@ function Order({id, seed, close}) {
   useChange(() => { if (!dr.current) load(); });
   const bye = async () => { if (dr.current && o.items.length + (o.client?.phone || '').length > 0 && !await ask('Закрити без збереження?', 'Закрити')) return; close(); };
   useEsc(bye);
-  const sv = useRef(); useEffect(() => { const k = e => { if ((e.ctrlKey || e.metaKey) && ['s', 'S', 'і', 'І', 'Enter'].includes(e.key) && stack.length === 1 && e.target.tagName !== 'TEXTAREA') { e.preventDefault(); sv.current?.(); } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, []);
+  const sv = useRef(), rid = useRid(); useEffect(() => { const k = e => { if ((e.ctrlKey || e.metaKey) && ['s', 'S', 'і', 'І', 'Enter'].includes(e.key) && stack.length === 1 && e.target.tagName !== 'TEXTAREA') { e.preventDefault(); sv.current?.(); } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, []);
   if (!o) return html`<div class="ov"><div class="dr"><${Wait} /></div></div>`;
   const set = v => { so(x => ({...x, ...v})); sd(true); };
   const cl = v => set({client: {...o.client, ...v}});
   const it = (k, v) => set({items: o.items.map((x, n) => n === k ? {...x, ...v} : x)});
   const add = p => { const k = o.items.findIndex(x => p.id && x.product_id === p.id); if (k >= 0) it(k, {qty: num(o.items[k].qty) + 1}); else set({items: [...o.items, {key: Math.random(), product_id: p.id || null, name: p.name, sku: p.sku || '', qty: 1, price: p.price || '', cost: p.cost || '', supplier_id: p.supplier_id || '', stock: p.qty}]}); sq(''); };
   const sub = o.items.reduce((s, i) => s + (num(i.qty) - num(i.ret)) * num(i.price), 0), total = Math.max(0, sub - num(o.discount)), cost = o.items.reduce((s, i) => s + (num(i.qty) - num(i.ret)) * num(i.cost), 0), profit = total - cost - num(o.fee);
-  const save = async (quiet, conf) => { const r = await api('orders.save', {...o, client: o.client || {}}); sd(false); dr.current = false; if (!quiet) say(id ? 'Збережено' : 'Замовлення створено'); if (!id) { if (o.lead_id) await api('leads.save', {id: o.lead_id, status: 'done', order_id: r.id}); if (conf) await api('orders.next', {id: r.id, from: 'new'}); changed(); go('o' + r.id); } else { await load(); changed(); } return r; };
-  sv.current = () => (dirty || !id) && save(false, !id).catch(fail);
+  const save = async (quiet, conf) => { const r = await api('orders.save', {...o, client: o.client || {}, ...(id ? {} : {rid})}); sd(false); dr.current = false; if (!quiet) say(id ? 'Збережено' : 'Замовлення створено'); if (!id) { if (o.lead_id) await api('leads.save', {id: o.lead_id, status: 'done', order_id: r.id}); if (conf) await api('orders.next', {id: r.id, from: 'new'}); changed(); go('o' + r.id); } else { await load(); changed(); } return r; };
+  const lock = useRef(false); sv.current = () => { if (lock.current || !(dirty || !id)) return; lock.current = true; save(false, !id).catch(fail).finally(() => { lock.current = false; }); };
   const at = id ? SEQ.indexOf(+id) : -1, hop = async n => { try { if (dirty) await save(true); go('o' + SEQ[at + n]); } catch (e) { fail(e); } };
   const s = id ? st(o.status_id) : {name: 'Нове замовлення', color: '#2563eb'};
   const next = async () => { if (dirty) await save(true); await step({...o, total, paid: o.paid}, sw); };
@@ -181,10 +182,12 @@ function Order({id, seed, close}) {
   </div>${win && html`<${Win} w=${win} close=${() => sw(null)} />`}${rc && html`<${Receipt} seed=${rc} close=${() => src(null)} />`}${rw && html`<${RetWin} o=${o} close=${() => srw(false)} />`}${lw && html`<${LinkWin} id=${id} close=${() => slw(false)} />`}${tw && html`<${TaskWin} t=${tw} close=${() => stw(null)} />`}${mw && html`<${MsgWin} o=${{...o, total}} close=${() => smw(false)} />`}</div>`;
 }
 function ClientBox({o, cl, set}) {
-  const c = o.client || {}, [pb, spb] = useState(false);
+  const c = o.client || {}, [pb, spb] = useState(false), [bf, sbf] = useState(null), ph = String(c.phone || '').replace(/\D/g, '');
+  useEffect(() => { sbf(null); if (o.id || !(c.id || ph.length >= 10)) return; let on = true; const t = setTimeout(() => api('contacts.before', {id: c.id || 0, phone: c.phone}).then(r => on && sbf(r), () => {}), 350); return () => { on = false; clearTimeout(t); }; }, [c.id, ph, o.id]);
   const pick = x => set({client: {...c, ...x}, car: o.car || x.car || '', ...(!o.ship_city && x.city ? {ship_city: x.city, ship_wh: x.address, ship_city_ref: x.ship_city_ref || '', ship_wh_ref: x.ship_wh_ref || ''} : {})});
   const sg = {load: q => api('contacts.suggest', {q}), pick, item: x => html`<span>${x.name}</span><span class="mut sm nwr">${pl(x.orders, 'замовлення', 'замовлення', 'замовлень')}</span><span class="mut sm">${x.phone}</span><span class="mut sm">${x.city}</span>`};
   return html`<section class="sec"><div class="row"><h2>Клієнт</h2><span class="sp"></span>${!!c.id && c.phone && html`<a class="b s" href=${tel(c.phone)}>Подзвонити</a>`}${!o.id && !pb && html`<button type="button" class="b s" onClick=${() => spb(true)}>Вставити з чату</button>`}</div>
+    ${bf && (bf.open.length > 0 || bf.refused > 0) && html`<div class="warn" role="status">${bf.open.length > 0 && html`<div>У клієнта вже є відкрите замовлення: ${bf.open.map((x, k) => html`${k ? ', ' : ''}<a href=${'#o' + x.id}>№${x.num}</a> на ${fm(x.total)}, ${st(x.status_id).name.toLowerCase()}`)}</div>`}${bf.refused > 0 && html`<div>Не забрав або відмовився: ${bf.refused} з ${bf.refused + bf.done}. Краще взяти передоплату.</div>`}</div>`}
     ${pb && html`<${PasteBox} o=${o} set=${set} close=${() => spb(false)} />`}
     <${F} l="Телефон"><${Sug} v=${c.phone} on=${v => cl({phone: v, ...(o.id ? {} : {id: 0})})} min=${3} inputmode="tel" autofocus=${!o.id} ...${sg} /><//><div class="ff"><${NameF} v=${c.name} on=${v => cl({name: v})} sg=${sg} /></div>
     ${c.flag === 'risk' && html`<div class="warn"><b>Ненадійний клієнт.</b> Відправляйте лише за передоплатою.</div>`}${c.flag === 'vip' && html`<div><span class="tag g">Постійний клієнт</span></div>`}

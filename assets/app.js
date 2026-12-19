@@ -2,6 +2,12 @@
 const IC = {ship: 'M3 6h11v10H3zM14 9h4l3 3.5V16h-7zM7 19a1.8 1.8 0 100-3.6A1.8 1.8 0 007 19zM17.5 19a1.8 1.8 0 100-3.6 1.8 1.8 0 000 3.6z', orders: 'M4 5h5v14H4zM11 5h5v9h-5zM18 5h3v6h-3z', buy: 'M3 5h2l2.2 10h10.3L20 8H6M9 20h.01M16 20h.01', stock: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9', clients: 'M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM2.5 20a6.5 6.5 0 0113 0M16 4.5a3.5 3.5 0 010 6.5M18 14.5a6.5 6.5 0 013.5 5.5', tasks: 'M4 6l2 2 3-3M4 16l2 2 3-3M12 7h8M12 17h8', leads: 'M4 5h16v11H9l-5 4zM8 9h8M8 12h5', money: 'M3 6h18v12H3zM12 9.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5zM6 9v6M18 9v6', reports: 'M4 20V10M10 20V4M16 20v-8M21 20H3', settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', me: 'M12 11a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0', more: 'M4 7h16M4 12h16M4 17h16'};
 const Ic = ({n}) => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d=${IC[n]} /></svg>`;
 const NAV = () => [['orders', 'Замовлення', Board], ['list', null, List], ['ship', 'Відправка', ShipPage], ['buy', 'Закупка', Buy], ['stock', 'Склад', Stock], ['receipts', null, can('stock') ? Receipts : Stock], ['counts', null, can('stock') ? CountsPage : Stock], ['clients', 'Клієнти', Clients], ['tasks', 'Справи', TasksPage], ['leads', 'Звернення', LeadsPage], ...(can('money') ? [['money', 'Гроші', MoneyPage]] : []), ...(can('reports') && can('profit') ? [['reports', 'Звіти', ReportsPage]] : [])];
+/** Нагадування власнику про код із телефона: раз на тиждень, доки не ввімкнено. */
+function Nag() {
+  const [off, so] = useState(() => { try { return +(localStorage.nag || 0) > Date.now(); } catch { return true; } }), [w, sw] = useState(false);
+  if (off || B.me.role !== 'owner' || B.me.totp) return null;
+  return html`<div class="nag"><span class="sp">Захистіть вхід кодом із телефона: тоді вкраденого пароля буде замало.</span><button class="b s p" onClick=${() => sw(true)}>Увімкнути</button><button class="b s q" onClick=${() => { try { localStorage.nag = Date.now() + 6048e5; } catch {} so(true); }}>Пізніше</button>${w && html`<${TotpOn} close=${() => { sw(false); reboot(); }} />`}</div>`;
+}
 const BOT = ['orders', 'ship', 'buy', 'stock'];
 function Login({done}) {
   const [l, sl] = useState(''), [p, sp] = useState(''), [c, sc] = useState(null), [e, se] = useState(''), [w, sw] = useState(false);
@@ -31,7 +37,7 @@ function App() {
       foot=${(l, x) => html`<button type="button" class="all" onClick=${() => { x(); find(qt.trim()); }}>Усі замовлення за «${qt.trim()}»</button>`} /><span class="sp hp"></span><a class="b p new" href="#new" aria-label="Нове замовлення">+<span> Замовлення</span></a></header>
     ${mn && html`<div style="position:fixed;inset:0;z-index:55" onClick=${() => sm(false)}></div><div class="menu">${mn === 'all' && nav.filter(n => n[1] && !BOT.includes(n[0])).map(n => html`<a href=${'#' + n[0]}>${n[1]}</a>`)}${mn === 'all' && can('settings') && html`<a href="#settings">Налаштування</a>`}${extra}</div>`}
     <${V} key=${pg} q=${q} />
-    <nav class="bot">${BOT.map(k => html`<a class=${on(k) ? 'on' : ''} href=${'#' + k}><${Ic} n=${k} />${nav.find(n => n[0] === k)[1]}</a>`)}<button onClick=${() => sm(mn ? false : 'all')}><${Ic} n="more" />Ще${sum > 0 && html`<span class="cnt">${sum}</span>`}</button></nav>
+    <nav class="bot">${BOT.map(k => html`<a class=${on(k) ? 'on' : ''} href=${'#' + k}><${Ic} n=${k} />${nav.find(n => n[0] === k)[1]}${cnt[k] > 0 && html`<span class="cnt">${cnt[k]}</span>`}</a>`)}<button aria-expanded=${!!mn} onClick=${() => sm(mn ? false : 'all')}><${Ic} n="more" />Ще${sum > 0 && html`<span class="cnt">${sum}</span>`}</button></nav>
     ${sub === 'new' ? html`<${Order} key="new" id=${0} seed=${seed} close=${close} />` : sub?.[0] === 'o' ? html`<${Order} key=${sub} id=${+sub.slice(1)} close=${close} />` : sub?.[0] === 'p' ? html`<${Product} key=${sub} id=${+sub.slice(1)} close=${close} />` : sub && html`<${Contact} key=${sub} id=${+sub.slice(1) || 0} sup=${sub === 'cs'} close=${close} />`}
     ${pw && html`<${Dlg} wide title="Пароль і безпека" close=${() => sw(false)}><${SecBox} /><//>`}<${Asker} /><${Toast} />`;
 }

@@ -5,7 +5,7 @@ set -e; S=$(cd "$(dirname "$0")/.." && pwd); H=/home/claude; mkdir -p $H/crm $H/
 (cd "$S" && cp -a api.php cron.php index.php install.php p.php print.php robots.txt .htaccess app assets storage $H/crm/); cp -a "$S"/tests/. $H/t/
 command -v mariadbd >/dev/null || (apt-get update -q && apt-get install -yq mariadb-server)
 command -v apache2 >/dev/null || (apt-get update -q && apt-get install -yq apache2 libapache2-mod-php php-mysql php-mbstring php-curl php-zip php-xml)
-python3 -c 'import requests' 2>/dev/null || pip install -q --break-system-packages requests
+python3 -c 'import requests, pyzipper' 2>/dev/null || pip install -q --break-system-packages requests pyzipper
 a2enmod -q rewrite headers; cat > /etc/apache2/sites-enabled/crm-test.conf <<'C'
 Listen 127.0.0.1:8090
 <VirtualHost *:8090>

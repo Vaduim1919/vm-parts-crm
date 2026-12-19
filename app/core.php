@@ -1,7 +1,7 @@
 <?php
 // Основа: база, налаштування, сесія, відповіді.
 declare(strict_types=1);
-const CRM_VERSION = '1.10.0';
+const CRM_VERSION = '1.11.0';
 const CRM_NAME = 'VM Parts CRM';
 mb_internal_encoding('UTF-8');
 date_default_timezone_set(in_array('Europe/Kyiv', DateTimeZone::listIdentifiers(), true) ? 'Europe/Kyiv' : 'Europe/Kiev');
@@ -118,7 +118,7 @@ final class Db {
 }
 
 final class Set {
-    const SECRET = ['np_key', 'tg_token', 'prom', 'ro_key']; // у базі й копіях лежать зашифрованими
+    const SECRET = ['np_key', 'tg_token', 'prom', 'ro_key', 'bk_pass']; // у базі й копіях лежать зашифрованими
     private static ?array $c = null;
     static function all(): array {
         if (self::$c === null) { self::$c = []; foreach (Db::all('SELECT k,v FROM settings') as $r) { $v = json_decode($r['v'], true); if (is_array($v) && isset($v['$enc'])) $v = json_decode((string)Sec::open((string)$v['$enc']), true); self::$c[$r['k']] = $v; } }
@@ -159,7 +159,7 @@ final class Auth {
         if (!$id) return null;
         $u = Db::one('SELECT * FROM users WHERE id=? AND active=1', [$id]);
         // зміна пароля закриває всі старі входи
-        if (!$u || !hash_equals(substr(hash('sha256', $u['pass']), 0, 24), (string)($_SESSION['ph'] ?? '')) || (int)($u['sess'] ?? 1) !== (int)($_SESSION['sn'] ?? 1)) return null;
+        if (!$u || !hash_equals(substr(hash('sha256', $u['pass']), 0, 24), (string)($_SESSION['ph'] ?? '')) || (int)($u['sess'] ?? 1) !== (int)($_SESSION['sn'] ?? 1) || !Sec::alive($u)) return null;
         $u['perms'] = $u['role'] === 'owner' ? array_keys(self::PERMS) : (json_decode($u['perms'] ?: '[]', true) ?: []);
         return self::$u = $u;
     }
@@ -190,7 +190,7 @@ final class Auth {
         if (password_needs_rehash($u['pass'], PASSWORD_DEFAULT)) { $u['pass'] = password_hash((string)$d['pass'], PASSWORD_DEFAULT); Db::update('users', $u['id'], ['pass' => $u['pass']]); }
         session_regenerate_id(true);
         $_SESSION = ['uid' => $u['id'], 'ph' => substr(hash('sha256', $u['pass']), 0, 24), 'sn' => (int)$u['sess'], 'csrf' => bin2hex(random_bytes(16))];
-        $new = !Sec::known($u); Sec::remember($u); Db::update('users', $u['id'], ['seen_at' => now()]);
+        $new = !Sec::known($u); Sec::remember($u); Sec::opened((int)$u['id']); Db::update('users', $u['id'], ['seen_at' => now()]);
         Sec::log('login', $new ? 'Вхід із нового пристрою' : 'Вхід', (int)$u['id']);
         if ($new && $u['seen_at']) { $t = "🔐 Вхід у CRM із нового пристрою\n{$u['name']}, " . Sec::ua() . ', ' . Sec::ip() . "\nЯкщо це не ви, змініть пароль."; register_shutdown_function(function () use ($t) { if (function_exists('fastcgi_finish_request')) fastcgi_finish_request(); TG::send($t); }); }
         return ['csrf' => $_SESSION['csrf']];

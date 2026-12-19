@@ -92,7 +92,7 @@ final class Sec {
         Db::update('users', (int)Auth::id(), ['totp' => '', 'recovery' => null]); self::log('2fa', 'Вимкнено код із телефона'); return ['ok' => true];
     }
     static function others(): array {
-        $n = (int)Auth::$u['sess'] + 1; Db::update('users', (int)Auth::id(), ['sess' => $n]);
+        self::keep((int)Auth::id()); $n = (int)Auth::$u['sess'] + 1; Db::update('users', (int)Auth::id(), ['sess' => $n]);
         session_start(); $_SESSION['sn'] = $n; session_write_close(); self::log('login', 'Закрито входи на інших пристроях'); return ['ok' => true];
     }
 
@@ -117,6 +117,24 @@ final class Sec {
     }
     static function fail(string $k, string $login): void { Db::insert('login_fails', ['ip' => $k, 'login' => s($login, 80), 'at' => now()]); }
 
+    /* Входи: кожен відкритий вхід має рядок у таблиці logins, тож його видно й можна закрити окремо. */
+    static function opened(int $uid): void {
+        $t = bin2hex(random_bytes(16)); $_SESSION['sid'] = $t;
+        Db::insert('logins', ['user_id' => $uid, 'h' => hash('sha256', $t), 'ip' => self::ip(), 'ua' => self::ua(), 'created_at' => now(), 'seen_at' => now()]);
+    }
+    private static function sid(): string { return hash('sha256', (string)($_SESSION['sid'] ?? '')); }
+    static function alive(array $u): bool {
+        if (empty($_SESSION['sid'])) { if (session_status() === PHP_SESSION_ACTIVE) self::opened((int)$u['id']); return true; } // вхід, відкритий до оновлення
+        $r = Db::one('SELECT id,seen_at FROM logins WHERE h=? AND user_id=?', [self::sid(), $u['id']]); if (!$r) return false;
+        $idle = time() - strtotime($r['seen_at']); $max = (int)Set::get('idle_h', 0) * 3600;
+        if ($max > 0 && $idle > $max) { Db::run('DELETE FROM logins WHERE id=?', [$r['id']]); return false; }
+        if ($idle > 120) Db::update('logins', (int)$r['id'], ['seen_at' => now(), 'ip' => self::ip(), 'ua' => self::ua()]);
+        return true;
+    }
+    static function closed(): void { Db::run('DELETE FROM logins WHERE h=?', [self::sid()]); }
+    static function keep(int $uid): void { Db::run('DELETE FROM logins WHERE user_id=? AND h<>?', [$uid, self::sid()]); }
+    static function drop(int $id): array { Db::run('DELETE FROM logins WHERE id=?' . (Auth::$u['role'] === 'owner' ? '' : ' AND user_id=' . (int)Auth::id()), [$id]); self::log('login', 'Закрито вхід на іншому пристрої'); return ['ok' => true]; }
+
     /* Журнал */
     static function log(string $act, string $text, ?int $uid = null): void {
         try { Db::insert('sec_log', ['user_id' => $uid ?? Auth::id(), 'ip' => self::ip(), 'ua' => self::ua(), 'act' => $act, 'text' => s($text), 'at' => now()]); } catch (Throwable $e) { logErr('sec_log ' . $e->getMessage()); }
@@ -127,7 +145,7 @@ final class Sec {
         $o = preg_match('~Android~', $u) ? 'Android' : (preg_match('~iPhone|iPad~', $u) ? 'iPhone' : (preg_match('~Windows~', $u) ? 'Windows' : (preg_match('~Mac OS~', $u) ? 'Mac' : (preg_match('~Linux~', $u) ? 'Linux' : ''))));
         return trim("$b, $o", ', ');
     }
-    const ACT = ['users.save' => 'Змінено працівника', 'settings.save' => 'Змінено налаштування', 'accounts.save' => 'Змінено касу', 'statuses.save' => 'Змінено статус', 'backup.make' => 'Створено копію бази', 'backup.get' => 'Завантажено копію бази', 'export' => 'Вивантажено таблицю', 'update.apply' => 'Оновлено CRM', 'update.back' => 'Повернуто попередню версію',
+    const ACT = ['users.save' => 'Змінено працівника', 'settings.save' => 'Змінено налаштування', 'accounts.save' => 'Змінено касу', 'statuses.save' => 'Змінено статус', 'backup.make' => 'Створено копію бази', 'backup.get' => 'Завантажено копію бази', 'backup.send' => 'Копію бази надіслано в Telegram', 'export' => 'Вивантажено таблицю', 'update.apply' => 'Оновлено CRM', 'update.back' => 'Повернуто попередню версію',
         'orders.delete' => 'Видалено замовлення', 'contacts.delete' => 'Видалено контакт', 'receipts.delete' => 'Видалено прихід', 'money.delete' => 'Видалено операцію', 'orders.unpay' => 'Видалено оплату', 'money.edit' => 'Змінено операцію', 'leads.delete' => 'Видалено звернення', 'files.delete' => 'Видалено файл', 'orders.bulk' => 'Масова зміна статусів', 'recon.save' => 'Виправлено борг', 'counts.close' => 'Завершено переоблік',
         'payroll.pay' => 'Виплачено зарплату', 'payroll.rate' => 'Змінено ставку', 'me.pass' => 'Змінено свій пароль', 'ro.start' => 'Запущено перенесення', 'ro.apply' => 'Застосовано перенесені дані', 'ro.run' => 'Перенесено файл', 'import.run' => 'Завантажено таблицю', 'prom.merge' => 'Прибрано повтори Prom', 'np.cancel' => 'Видалено ТТН', 'np.registry' => 'Створено реєстр Нової Пошти'];
     /** Опис робиться до виконання: після видалення назву вже не дізнатись. */
@@ -139,21 +157,23 @@ final class Sec {
             'money.delete', 'orders.unpay', 'money.edit' => ($m = Db::one('SELECT amount,category FROM money WHERE id=?', [$id])) ? money($m['amount']) . ', ' . $m['category'] : '',
             'files.delete' => Db::val('SELECT name FROM files WHERE id=?', [$id]), 'leads.delete' => Db::val('SELECT name FROM leads WHERE id=?', [$id]),
             'users.save' => ($d['name'] ?? '') . (($d['pass'] ?? '') !== '' ? ', новий пароль' : '') . (!empty($d['totp_off']) ? ', вимкнено код із телефона' : ''), 'accounts.save', 'statuses.save' => $d['name'] ?? '',
-            'settings.save' => implode(', ', array_unique(array_map(fn($k) => ['np' => 'Нова Пошта', 'tg' => 'Telegram', 'prom' => 'Prom', 'gh' => 'джерело оновлень', 'msgs' => 'шаблони повідомлень', 'markup' => 'націнка'][explode('_', $k)[0]] ?? 'магазин', array_filter(array_map('strval', array_keys($d)), fn($k) => $k !== '' && $k[0] !== '_')))), 'export' => ['orders' => 'замовлення', 'products' => 'товари', 'contacts' => 'клієнти', 'money' => 'гроші', 'receipts' => 'приходи'][$d['kind'] ?? ''] ?? '',
+            'settings.save' => implode(', ', array_unique(array_map(fn($k) => ['np' => 'Нова Пошта', 'tg' => 'Telegram', 'prom' => 'Prom', 'gh' => 'джерело оновлень', 'bk' => 'копії в Telegram', 'lock' => 'закритий період', 'idle' => 'автоматичний вихід', 'msgs' => 'шаблони повідомлень', 'markup' => 'націнка'][explode('_', $k)[0]] ?? 'магазин', array_filter(array_map('strval', array_keys($d)), fn($k) => $k !== '' && $k[0] !== '_')))), 'export' => ['orders' => 'замовлення', 'products' => 'товари', 'contacts' => 'клієнти', 'money' => 'гроші', 'receipts' => 'приходи'][$d['kind'] ?? ''] ?? '',
             'orders.bulk' => !empty($d['all']) ? 'усі за фільтром' : count((array)($d['ids'] ?? [])) . ' шт', 'backup.get' => $d['name'] ?? '', 'payroll.pay' => money(n($d['amount'] ?? 0)), default => '' };
         return self::ACT[$a] . (is_scalar($x) && (string)$x !== '' ? ": $x" : '');
     }
     static function page(): array {
         $u = Auth::$u; $own = $u['role'] === 'owner'; $o = ['totp' => $u['totp'] !== '', 'codes' => count(json_decode((string)$u['recovery'], true) ?: []), 'owner' => $own];
         $o['log'] = Db::all('SELECT l.id,l.at,l.act,l.text,l.ip,l.ua,u.name user FROM sec_log l LEFT JOIN users u ON u.id=l.user_id' . ($own ? '' : ' WHERE l.user_id=' . (int)$u['id']) . ' ORDER BY l.id DESC LIMIT 200');
+        $o['logins'] = Db::all('SELECT l.id,l.ip,l.ua,l.seen_at,l.created_at,u.name user,l.h=? me FROM logins l JOIN users u ON u.id=l.user_id WHERE l.seen_at>?' . ($own ? '' : ' AND l.user_id=' . (int)$u['id']) . ' ORDER BY l.seen_at DESC LIMIT 40', [self::sid(), date('Y-m-d H:i:s', time() - 30 * 86400)]);
         if (!$own) return $o;
+        $o['idle'] = (int)Set::get('idle_h', 0); $o['lock'] = (string)Set::get('lock_date', '');
         $root = (string)realpath(dirname(__DIR__)); $data = (string)realpath(dataDir()); $b = Backup::list(); $no2 = Db::col("SELECT name FROM users WHERE active=1 AND totp='' AND (role='owner' OR perms LIKE '%settings%' OR perms LIKE '%money%')");
         $C = fn(string $t, bool $ok, string $h) => ['t' => $t, 'ok' => $ok, 'h' => $ok ? '' : $h];
         $o['checks'] = [
             $C('Вхід із кодом із телефона', !$no2, 'Ще не ввімкнули: ' . implode(', ', $no2)), $C('З’єднання захищене (https)', self::https(), 'Увімкніть SSL і перенаправлення на https у панелі хостингу.'),
             $C('Дані лежать поза папкою сайту', $data !== '' && !str_starts_with("$data/", "$root/"), 'Папка storage лежить у сайті. Її закриває .htaccess, але надійніше винести вище public_html.'),
             $C('Файл установлення видалено', !is_file("$root/install.php"), 'Видаліть install.php з папки сайту.'), $C('Ключі Нової Пошти, Prom і Telegram зашифровані', !Set::bare(), 'Зашифруються під час наступного запуску автоматичних завдань.'),
-            $C('Свіжа резервна копія', $b && strtotime($b[0]['at']) > time() - 2 * 86400, 'Останній копії понад дві доби. Перевірте автоматичні завдання.'), $C('PHP отримує оновлення безпеки', PHP_VERSION_ID >= 80300, 'Зараз ' . PHP_VERSION . '. Перемкніть сайт на PHP 8.3 або новіший.')];
+            $C('Свіжа резервна копія', $b && strtotime($b[0]['at']) > time() - 2 * 86400, 'Останній копії понад дві доби. Перевірте автоматичні завдання.'), $C('Копія бази є поза хостингом', strtotime((string)Set::get('bk_at', '')) > time() - 3 * 86400, 'Усі копії лежать на тому самому сервері. Увімкніть надсилання в Telegram: Налаштування → Копії та cron.'), $C('PHP отримує оновлення безпеки', PHP_VERSION_ID >= 80300, 'Зараз ' . PHP_VERSION . '. Перемкніть сайт на PHP 8.3 або новіший.')];
         $o['fails'] = (int)Db::val("SELECT COUNT(*) FROM sec_log WHERE act='fail' AND at>?", [date('Y-m-d H:i:s', time() - 7 * 86400)]);
         return $o;
     }

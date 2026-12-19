@@ -137,7 +137,7 @@ function Filt({d, f, set}) {
       <div class="row"><button type="button" class="b s q" onClick=${() => { set(clearF([d])); so(false); }}>Очистити</button><span class="sp"></span><button type="button" class="b s p" onClick=${() => so(false)}>Готово</button></div></div>`}</div>`;
 }
 function Filters({defs, f, set, open = innerWidth > 860}) {
-  const [o, so] = useState(open), n = defs.filter(d => isOn(d, f)).length, sh = o ? defs : defs.filter(d => isOn(d, f));
+  const [o, so_] = useState(() => { try { return localStorage.flt ? localStorage.flt === '1' && open : open; } catch { return open; } }), so = v => { so_(v); try { if (innerWidth > 860) localStorage.flt = v ? '1' : '0'; } catch {} }, n = defs.filter(d => isOn(d, f)).length, sh = o ? defs : defs.filter(d => isOn(d, f));
   return html`<button type="button" class="b s" aria-expanded=${o} onClick=${() => so(!o)}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 4h12M4.5 8h7M6.5 12h3" /></svg>Фільтри${n ? ` (${n})` : ''}</button>${sh.map(d => html`<${Filt} key=${d.k} d=${d} f=${f} set=${set} />`)}${n > 0 && html`<button type="button" class="b s q" onClick=${() => set(clearF(defs))}>Скинути все</button>`}`;
 }
 /** Ім'я зберігається одним рядком «Ім'я Прізвище», а вводиться двома полями. */
@@ -150,5 +150,8 @@ function NameF({v, on, sg}) {
   return html`<${F} l="Ім’я">${I(0, {autocomplete: 'off'})}<//><${F} l="Прізвище">${I(1, {autocomplete: 'off'})}<//>`;
 }
 const go = h => { location.hash = h; };
+/** Позначка запиту: повтор того самого збереження сервер не виконає вдруге. */
+const newRid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('');
+const useRid = () => { const r = useRef(); return r.current ||= newRid(); };
 const defAcc = pay => (B.accounts.find(a => a.kind === ({cash: 'cash', card: 'card'}[pay] || 'bank')) || B.accounts[0])?.id;
 const reboot = async () => { Object.assign(B, await api('boot')); bus.dispatchEvent(new Event('boot')); };

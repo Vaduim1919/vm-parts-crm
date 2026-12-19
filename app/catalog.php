@@ -93,6 +93,12 @@ final class Contacts {
         if ($id) Db::update('contacts', $id, $r); else $id = Db::insert('contacts', $r + ['created_at' => now()]);
         return ['id' => $id, 'name' => $r['name'] ?? ''];
     }
+    /** Що варто знати до створення замовлення: чи немає вже відкритого й чи забирає клієнт посилки. */
+    static function before(array $d): array {
+        $ph = phoneN((string)($d['phone'] ?? '')); $id = idOrNull($d['id'] ?? 0) ?: (strlen($ph) === 12 ? (int)Db::val('SELECT id FROM contacts WHERE phone_n=? ORDER BY is_client DESC,id LIMIT 1', [$ph]) : 0); if (!$id) return ['open' => [], 'done' => 0, 'refused' => 0];
+        $s = Db::one("SELECT COALESCE(SUM(s.stage='done'),0) done,COALESCE(SUM(s.stage='cancel' OR s.code='returning'),0) refused FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=?", [$id]);
+        return ['open' => Db::all("SELECT o.id,o.num,o.status_id,o.total,o.created_at FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=? AND s.stage IN('new','work') AND NOT (" . Orders::OLD . ') ORDER BY o.id DESC LIMIT 5', [$id]), 'done' => (int)$s['done'], 'refused' => (int)$s['refused']];
+    }
     static function delete(int $id): array {
         Auth::need('delete');
         if (Db::val('SELECT 1 FROM orders WHERE client_id=? LIMIT 1', [$id]) || Db::val('SELECT 1 FROM receipts WHERE supplier_id=? LIMIT 1', [$id]) || Db::val('SELECT 1 FROM money WHERE contact_id=? LIMIT 1', [$id])) throw new UserError('Є замовлення, приходи або оплати цього контакту, тому видалити його не можна');
@@ -214,6 +220,7 @@ final class Purchase {
         Auth::need('stock');
         $lines = array_values(array_filter((array)($d['lines'] ?? []), fn($l) => n($l['qty'] ?? 0) > 0 && (s($l['name'] ?? '') !== '' || !empty($l['product_id']))));
         if (!$lines) throw new UserError('Додайте товари до приходу');
+        if (preg_match('/^\d{4}-\d\d-\d\d$/', (string)($d['date'] ?? ''))) Money::open($d['date']);
         return Db::tx(function () use ($d, $lines) {
             $sup = idOrNull($d['supplier_id'] ?? 0);
             if (!$sup && s($d['supplier_name'] ?? '') !== '') $sup = Contacts::save(['name' => $d['supplier_name'], 'is_supplier' => 1, 'is_client' => 0])['id'];
@@ -277,7 +284,7 @@ final class Purchase {
     static function delete(int $id): array {
         Auth::need('delete');
         Db::tx(function () use ($id) {
-            $r = self::get($id);
+            $r = self::get($id); Money::open($r['created_at']);
             if (Db::val('SELECT 1 FROM receipts WHERE parent_id=? LIMIT 1', [$id])) throw new UserError('За цим приходом є повернення постачальнику. Спершу скасуйте його.');
             if (Db::val('SELECT 1 FROM money WHERE receipt_id=? LIMIT 1', [$id])) throw new UserError('За цей прихід є оплата. Спершу видаліть її в розділі «Гроші».');
             foreach ($r['items'] as $i) {

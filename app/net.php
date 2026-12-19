@@ -236,6 +236,12 @@ final class TG {
             foreach (preg_split('/[\s,;]+/', (string)$c) as $id) { $r = httpJson((cfg('tg_url') ?: 'https://api.telegram.org') . "/bot$k/sendMessage", ['chat_id' => $id, 'text' => $t, 'disable_web_page_preview' => true], [], 10); if (empty($r['json']['ok'])) throw new UserError('Telegram: ' . ($r['json']['description'] ?? 'немає відповіді')); }
         } catch (UserError $e) { if ($strict) throw $e; logErr('telegram: ' . $e->getMessage()); }
     }
+    static function file(string $path, string $cap): void {
+        $k = Set::get('tg_token', ''); $ids = preg_split('/[\s,;]+/', (string)Set::get('tg_chat', ''), -1, PREG_SPLIT_NO_EMPTY); if (!$k || !$ids) throw new UserError('Спершу підключіть Telegram: вкажіть токен бота й чат');
+        $c = curl_init((cfg('tg_url') ?: 'https://api.telegram.org') . "/bot$k/sendDocument"); // лише перший чат: це ваш особистий
+        curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 180, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_POSTFIELDS => ['chat_id' => $ids[0], 'caption' => $cap, 'document' => new CURLFile($path, 'application/zip', basename($path))]]);
+        $r = json_decode((string)curl_exec($c), true); if (empty($r['ok'])) throw new UserError('Telegram не прийняв файл: ' . s($r['description'] ?? 'немає відповіді', 150));
+    }
     static function findChat(): array {
         Auth::need('settings'); $k = Set::get('tg_token', '');
         if (!$k) throw new UserError('Спершу збережіть токен бота');

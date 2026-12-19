@@ -48,7 +48,7 @@ ok('Забагато' in L().json().get('error',''),'новий пристрій
 # журнал
 A.j('orders.delete',id=A.j('orders.save',client=dict(name='В',phone='0501112299'),items=[dict(name='Т',qty=1,price=1,cost=1)],ship='pickup',pay='cash')['id'])
 q=A.j('sec');t=' | '.join(l['text'] for l in q['log']);ok(all(w in t for w in('Видалено замовлення: №','Вивантажено таблицю: клієнти','Завантажено копію бази','Змінено налаштування: Нова Пошта, Telegram, Prom','Невірний пароль для «admin»','Увімкнено код','нового пристрою')),'журнал',t[:900]);ok('SECRET' not in t and 'test-pass' not in t,'без секретів')
-ok(len(q['checks'])==7 and 'checks' not in M.j('sec') and all(l['user']=='Макс' for l in M.j('sec')['log']),'перевірки лише власнику')
+ok(len(q['checks'])==8 and 'checks' not in M.j('sec') and all(l['user']=='Макс' for l in M.j('sec')['log']),'перевірки лише власнику')
 # відкат знімає шифр, нічні завдання повертають
 php=lambda c:subprocess.run(['php','-r',f"require '{D}public_html/crm/app/boot.php';"+c],capture_output=True,text=True).stdout
 php('Set::unseal();');ok('npkey-SECRET1' in sql("select v from settings where k='np_key'"),'відкат: звичайний вигляд');ok(php('echo count(Set::bare());Set::sealAll();echo count(Set::bare()),Set::get("np_key");')=='30npkey-SECRET1','знову зашифровано')

@@ -5,12 +5,15 @@ LOG=[];TR={};ORD=[];RO={'n':130}
 DOCS=[]
 LIM=[]
 CNT=[0]
+FILE=[b''];CH=[b'']
 class H(BaseHTTPRequestHandler):
     def log_message(s,*a):pass
     def r(s,o,c=200):
         b=json.dumps(o).encode();s.send_response(c);s.send_header('Content-Type','application/json');s.send_header('Content-Length',str(len(b)));s.end_headers();s.wfile.write(b)
     def do_GET(s):
         if s.path=='/_log': return s.r(LOG)
+        if s.path=='/_file': s.send_response(200);s.send_header('Content-Length',str(len(FILE[0])));s.end_headers();s.wfile.write(FILE[0]);return
+        if s.path=='/_chat': return s.r({'t':CH[0].decode('utf-8','ignore')})
         if 'orders/list' in s.path:
             if 'badtoken' in s.headers.get('Authorization',''): return s.r({'error':'x'},401)
             return s.r({'orders':ORD})
@@ -47,7 +50,10 @@ class H(BaseHTTPRequestHandler):
             b=open(f,'rb').read();s.send_response(200);s.send_header('Content-Length',str(len(b)));s.end_headers();s.wfile.write(b);return
         if 'getUpdates' in s.path: return s.r({'ok':True,'result':[{'message':{'chat':{'id':77,'first_name':'Вадим'}}}]})
     def do_POST(s):
-        b=json.loads(s.rfile.read(int(s.headers['Content-Length'])) or '{}')
+        raw=s.rfile.read(int(s.headers['Content-Length']))
+        if s.path.endswith('/sendDocument'):
+            i=raw.find(b'PK\x03\x04');FILE[:]=[raw[i:raw.rfind(b'\r\n--')]];CH[:]=[raw[:i]];return s.r({'ok':True})
+        b=json.loads(raw or '{}')
         if s.path=='/_lim': LIM[:]=[1]*b['n']; return s.r({})
         if s.path=='/_docs': DOCS[:]=b; return s.r({})
         if s.path=='/_tr': TR.update(b); return s.r({})
