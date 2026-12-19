@@ -108,7 +108,8 @@ final class Orders {
     }
 
     static function save(array $d): array {
-        return Db::tx(function () use ($d) {
+        $push = false; $r = Db::tx(function () use ($d, &$push) {
+            $push = false;
             $id = idOrNull($d['id'] ?? 0);
             $old = $id ? Db::one('SELECT * FROM orders WHERE id=? FOR UPDATE', [$id]) : null;
             if ($id && !$old) throw new UserError('Замовлення не знайдено');
@@ -134,7 +135,7 @@ final class Orders {
                 $id = Db::insert('orders', $row);
                 self::log($id, 'Створено замовлення');
             } else {
-                if (isset($row['ttn']) && $row['ttn'] !== $old['ttn']) $row += ['ttn_ref' => '', 'track_code' => null, 'track_text' => '', 'track_at' => null];
+                if (isset($row['ttn']) && $row['ttn'] !== $old['ttn']) { $row += ['ttn_ref' => '', 'track_code' => null, 'track_text' => '', 'track_at' => null]; $push = $row['ttn'] !== ''; }
                 Db::update('orders', $id, $row + ['ver' => $old['ver'] + 1]);
                 $ch = [];
                 foreach (['ship_city' => 'місто', 'ship_wh' => 'відділення', 'ttn' => 'ТТН', 'discount' => 'знижка', 'ship' => 'доставка', 'pay' => 'оплата', 'note' => 'примітка'] as $k => $nm)
@@ -150,7 +151,11 @@ final class Orders {
             self::syncStock($id);
             return ['id' => $id];
         });
+        if ($push) self::ttnOut($r['id']);
+        return $r;
     }
+    /** ТТН, вписана вручну, йде на Prom так само, як створена в CRM. Збій Prom збереженню не заважає. */
+    private static function ttnOut(int $id): void { try { Prom::sendTtn($id); } catch (Throwable $e) { logErr('ttn→prom ' . $e->getMessage()); } }
     /** Змінити статус одразу багатьом. Старі замовлення з RO App закриваються без руху кас. */
     static function bulk(array $d): array {
         $ids = !empty($d['all']) ? array_column(self::list(['all' => 1] + (array)($d['f'] ?? []))['rows'], 'id') : array_map('intval', (array)($d['ids'] ?? []));
@@ -249,16 +254,17 @@ final class Orders {
         $b = Db::col('SELECT DISTINCT buy FROM order_items WHERE order_id=?', [$id]);
         return in_array('need', $b, true) ? 'buy' : (in_array('ordered', $b, true) ? 'wait' : 'pack');
     }
-    /** $got: товар щойно прийнято, тож нове замовлення вже в роботі й рухається далі саме. */
-    static function reroute(int $id, bool $got = false): void {
+    /** $got: товар щойно прийнято, тож нове замовлення вже в роботі й рухається далі саме. $hold: прихід записали наперед, товар ще їде. */
+    static function reroute(int $id, bool $got = false, bool $hold = false): void {
         $o = self::row($id);
+        if ($hold) { if (self::statuses()[$o['status_id']]['code'] === 'new') self::setStatus($id, (int)self::byCode('buy')['id']); return; }
         if (in_array(self::statuses()[$o['status_id']]['code'], $got ? ['new', 'buy', 'wait'] : ['buy', 'wait'], true)) self::setStatus($id, (int)self::byCode(self::route($id))['id']);
     }
     /** Одна кнопка «наступний крок». */
     static function next(array $d): array {
-        $id = (int)($d['id'] ?? 0);
-        return Db::tx(function () use ($d, $id) {
-            $o = Db::one('SELECT * FROM orders WHERE id=? FOR UPDATE', [$id]) ?? throw new UserError('Замовлення не знайдено');
+        $id = (int)($d['id'] ?? 0); $push = false;
+        $res = Db::tx(function () use ($d, $id, &$push) {
+            $push = false; $o = Db::one('SELECT * FROM orders WHERE id=? FOR UPDATE', [$id]) ?? throw new UserError('Замовлення не знайдено');
             $go = fn(string $c, string $w = '') => self::setStatus($id, (int)self::byCode($c)['id'], $w);
             $code = self::statuses()[$o['status_id']]['code'];
             if (isset($d['from']) && $d['from'] !== $code) throw new UserError('Статус уже змінився. Оновіть сторінку.');
@@ -269,7 +275,7 @@ final class Orders {
                     $go(self::route($id)); break;
                 case 'wait': throw new UserError('Прийміть товар на склад');
                 case 'pack':
-                    if ($t = preg_replace('/\s+/', '', s($d['ttn'] ?? '', 40))) { if ($t !== $o['ttn']) { Db::update('orders', $id, ['ttn' => $t, 'ttn_ref' => '', 'track_code' => null, 'track_text' => '']); self::log($id, "ТТН $t"); } }
+                    if ($t = preg_replace('/\s+/', '', s($d['ttn'] ?? '', 40))) { if ($t !== $o['ttn']) { Db::update('orders', $id, ['ttn' => $t, 'ttn_ref' => '', 'track_code' => null, 'track_text' => '']); self::log($id, "ТТН $t"); $push = true; } }
                     if ($o['ship'] === 'pickup') self::finish($id, $d); else $go('sent');
                     break;
                 case 'sent': $go('arrived'); break;
@@ -280,6 +286,8 @@ final class Orders {
             }
             return ['id' => $id];
         });
+        if ($push) self::ttnOut($id);
+        return $res;
     }
     /** Копійки, яких ніхто не доплатить (накладений платіж буває лише в гривнях), стають знижкою, щоб замовлення закрилося. */
     static function even(int $id): void {

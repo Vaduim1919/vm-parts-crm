@@ -262,7 +262,7 @@ final class Purchase {
                 }
             }
             Db::update('receipts', $rid, ['total' => round($total, 2)]);
-            foreach (array_keys($orders) as $o) { Orders::recalc($o); Orders::reroute($o, true); }
+            foreach (array_keys($orders) as $o) { Orders::recalc($o); Orders::reroute($o, true, !empty($d['hold'])); }
             if (n($d['paid'] ?? 0) > 0) Money::add(['account_id' => $d['account_id'] ?? 0, 'amount' => -n($d['paid']), 'kind' => 'supplier', 'category' => 'Оплата постачальнику', 'contact_id' => $sup, 'receipt_id' => $rid, 'note' => "Прихід №$num"]);
             return ['id' => $rid, 'num' => $num];
         });

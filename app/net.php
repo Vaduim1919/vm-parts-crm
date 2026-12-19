@@ -68,7 +68,7 @@ final class NP {
         return match (true) { in_array($c, [4, 41, 5, 6, 101, 104, 112, 12], true) => 'sent', in_array($c, [7, 8], true) => 'arrived', in_array($c, [9, 10, 11, 106], true) => 'taken', in_array($c, [102, 103, 105, 108], true) => 'returning', default => null };
     }
     static function track(array $ids = []): array {
-        $rows = Db::all("SELECT o.id,o.num,o.ttn,o.total,o.paid,o.pay,o.legacy,o.track_code,s.code,c.phone_n,c.name client FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=o.client_id WHERE o.ship='np' AND o.ttn<>'' AND (s.code IN('pack','sent','arrived','returning') OR (s.code='taken' AND o.paid<o.total AND o.status_at>'" . date('Y-m-d', time() - 60 * 86400) . "'))" . ($ids ? ' AND o.id IN(' . Db::in($ids) . ')' : '') . ' ORDER BY o.track_at LIMIT 1000', $ids);
+        $rows = Db::all("SELECT o.id,o.num,o.ttn,o.total,o.paid,o.pay,o.legacy,o.track_code,s.code,c.phone_n,c.name client FROM orders o JOIN statuses s ON s.id=o.status_id LEFT JOIN contacts c ON c.id=o.client_id WHERE o.ship='np' AND o.ttn<>'' AND (s.code IN('pack','sent','arrived','returning') OR (o.legacy=0 AND s.code IN('new','buy','wait')) OR (s.code='taken' AND o.paid<o.total AND o.status_at>'" . date('Y-m-d', time() - 60 * 86400) . "'))" . ($ids ? ' AND o.id IN(' . Db::in($ids) . ')' : '') . ' ORDER BY o.track_at LIMIT 1000', $ids);
         $n = 0;
         foreach (array_chunk($rows, 100) as $part) {
             $by = []; foreach ($part as $r) $by[$r['ttn']][] = $r; // в одній посилці бувають товари кількох замовлень
@@ -79,7 +79,7 @@ final class NP {
                 Db::update('orders', $o['id'], $u);
                 $to = self::target($code);
                 if ($to === 'taken') { $to = self::received($o, $t, $code); if ($o['code'] === 'taken' && $to === 'done') { Orders::setStatus((int)$o['id'], (int)Orders::byCode('done')['id'], 'Нова Пошта'); if ($o['legacy']) RoApi::settle((int)$o['id']); $n++; continue; } }
-                $rank = ['pack' => 0, 'sent' => 1, 'arrived' => 2, 'taken' => 3, 'returning' => 3, 'done' => 4];
+                $rank = ['new' => 0, 'buy' => 0, 'wait' => 0, 'pack' => 0, 'sent' => 1, 'arrived' => 2, 'taken' => 3, 'returning' => 3, 'done' => 4];
                 if ($to && $to !== $o['code'] && $o['code'] !== 'returning' && $rank[$to] > $rank[$o['code']]) { Orders::setStatus((int)$o['id'], (int)Orders::byCode($to)['id'], 'Нова Пошта'); if ($to === 'done' && $o['legacy']) RoApi::settle((int)$o['id']); $n++; }
             } catch (Throwable $e) { logErr("track №{$o['num']} " . ($e instanceof UserError ? $e->getMessage() : $e)); }
         }
@@ -166,7 +166,7 @@ final class Prom {
         foreach ($all as &$c) {
             if (!$c['on'] || !$c['token']) continue;
             try {
-                $from = date('Y-m-d\TH:i:s', strtotime(($c['last'] ?? '') ?: '-1 day') - 2 * 86400);
+                $from = date('Y-m-d\TH:i:s', strtotime(($c['last'] ?? '') ?: '-1 day') - 5 * 86400);
                 $at = now();
                 $seen = $bad = []; $last = 0;
                 for ($p = 0; $p < 30; $p++) { // Prom віддає до 100 замовлень за раз, далі — від найменшого номера
@@ -184,10 +184,12 @@ final class Prom {
         return ['new' => $new, 'errors' => $errs];
     }
     private static function import(array $c, array $o): bool {
-        $ex = Db::one('SELECT o.id,o.alert,s.code FROM orders o JOIN statuses s ON s.id=o.status_id WHERE (o.ext_cab=? AND o.ext_id=?) OR o.prom_ref=? LIMIT 1', [$c['id'], (string)$o['id'], $ref = $c['id'] . ':' . $o['id']]);
+        $ex = Db::one('SELECT o.id,o.alert,o.ttn,o.ship,o.ver,o.legacy,s.code,s.stage FROM orders o JOIN statuses s ON s.id=o.status_id WHERE (o.ext_cab=? AND o.ext_id=?) OR o.prom_ref=? LIMIT 1', [$c['id'], (string)$o['id'], $ref = $c['id'] . ':' . $o['id']]);
         $st = $o['status'] ?? '';
         if ($ex) {
             if ($st === 'canceled' && $ex['alert'] === '' && in_array($ex['code'], ['new', 'buy', 'wait', 'pack'], true)) { Db::update('orders', (int)$ex['id'], ['alert' => 'Скасовано на Prom']); Orders::log((int)$ex['id'], 'Клієнт скасував замовлення на Prom'); }
+            $t = preg_replace('/\s+/', '', s($o['delivery_provider_data']['declaration_number'] ?? '', 40));
+            if ($t !== '' && $ex['ttn'] === '' && !$ex['legacy'] && in_array($ex['stage'], ['new', 'work', 'ship'], true) && !Db::val('SELECT 1 FROM orders WHERE ttn=? LIMIT 1', [$t])) { Db::update('orders', (int)$ex['id'], ['ttn' => $t, 'ttn_ref' => '', 'track_code' => null, 'track_text' => '', 'ver' => $ex['ver'] + 1]); Orders::log((int)$ex['id'], "ТТН $t узято з Prom"); } // ТТН створили в кабінеті Prom
             return false;
         }
         if (!in_array($st, ['pending', 'received', 'paid'], true)) return false;
@@ -236,9 +238,11 @@ final class Prom {
     }
     static function sendTtn(int $id): void {
         if (Set::get('prom_ttn') !== '1') return;
-        $o = Orders::row($id);
+        $o = Orders::row($id); if ($o['ttn'] === '' || !in_array($o['ship'], ['np', 'ukr'], true)) return;
         [$cab, $eid] = !empty($o['prom_ref']) ? explode(':', $o['prom_ref'], 2) : [$o['ext_cab'], $o['ext_id']];
         foreach (self::cabs() as $c) if ((string)$c['id'] === (string)$cab) try {
+            try { $now = self::api($c, 'orders/' . (int)$eid)['order']['delivery_provider_data']['declaration_number'] ?? ''; } catch (UserError $e) { $now = ''; }
+            if ((string)$now === $o['ttn']) return; // на Prom уже стоїть ця сама ТТН
             self::api($c, 'delivery/save_declaration_id', ['order_id' => (int)$eid, 'declaration_id' => $o['ttn'], 'delivery_type' => $o['ship'] === 'ukr' ? 'ukrposhta' : 'nova_poshta']);
             Orders::log($id, 'ТТН передано на Prom');
         } catch (UserError $e) { Orders::log($id, 'ТТН не передано на Prom: ' . $e->getMessage()); }
@@ -270,6 +274,11 @@ final class TG {
     static function daily(): void {
         $f = Orders::focus(); $b = [];
         foreach (Db::all('SELECT s.name, COUNT(*) n FROM orders o JOIN statuses s ON s.id=o.status_id WHERE s.on_board=1 GROUP BY s.id,s.name,s.sort ORDER BY s.sort') as $r) $b[] = "{$r['name']}: {$r['n']}";
+        $y = date('Y-m-d', time() - 86400); $p = ["$y 00:00:00", "$y 23:59:59"]; $n = Db::one('SELECT COUNT(*) n, COALESCE(SUM(total),0) s FROM orders WHERE legacy=0 AND created_at BETWEEN ? AND ?', $p); $x = [];
+        $mv = fn(string $c) => (int)Db::val("SELECT COUNT(DISTINCT e.order_id) FROM events e WHERE e.kind='status' AND e.created_at BETWEEN ? AND ? AND e.text LIKE ?", [...$p, '%→ ' . Orders::byCode($c)['name'] . '%']);
+        if ($n['n']) $x[] = "нових {$n['n']} на " . money($n['s']); if ($k = $mv('sent')) $x[] = "відправлено $k"; if ($k = $mv('done')) $x[] = "виконано $k"; if ($k = $mv('refused')) $x[] = "відмов $k";
+        $late = Purchase::late(); $al = (int)($f['alert']['n'] ?? 0); $nt = (int)($f['nottn']['n'] ?? 0);
+        if ($x) $b[] = "\nВчора: " . implode(', ', $x); if ($al) $b[] = "\n⚠️ Скасовано на Prom, ще відкриті: $al"; if ($late) $b[] = "\n⚠️ Відправлено без приходу: $late"; if ($nt) $b[] = "\n⚠️ У дорозі без ТТН: $nt";
         self::send("☀️ Доброго ранку! На сьогодні:\n" . ($b ? implode("\n", $b) : 'активних замовлень немає') . ($f['stuck']['n'] ? "\n\n⚠️ Довго лежать на відділенні: {$f['stuck']['n']}" : ''));
     }
     static function reminders(): void {
