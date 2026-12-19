@@ -59,5 +59,5 @@ A.j('pay.refund',id=G(z)['nv'][0]['id']);ok(G(z)['fis'][-1]['kind']=='ret' and G
 # стара зміна й одночасні натискання
 R.post(M+'_cb',json=dict(old=1));old=cb()['shift']['id'];v=mk();A.j('orders.pay',id=v,amount=400,account_id=bank);rs=[];T=[threading.Thread(target=lambda:rs.append(C('admin','test-pass-1')('fiscal.issue',id=v,sum=400,how='card').status_code)) for _ in range(4)];[t.start() for t in T];[t.join() for t in T];ok(sorted(rs)==[200,422,422,422] and len(G(v)['fis'])==1,'4 натискання, 1 чек',rs);ok(cb()['shift']['id']!=old,'стара зміна закрита');A.j('fiscal.close');ok(cb()['shift']['status']=='CLOSED','закрито')
 # ролі
-A.j('users.save',login='mgr',name='М',pass_='x',**{'pass':'Kvitka-Sonce-8841'},role='manager',perms=['settings']);m=C('mgr','Kvitka-Sonce-8841');m('settings.save',cb_pin='0',nv_id='7');ok(sql("select count(*) from sec_log")!='' and A.j('pay.test')['ok'] and A.j('fiscal.test')['reg']=='TEST777','працівник ключі не змінить')
+A.j('users.save',login='mgr',name='М',pass_='x',**{'pass':'Kvitka-Sonce-8841'},role='manager',perms=['settings'],active=1);m=C('mgr','Kvitka-Sonce-8841');m('settings.save',cb_pin='0',nv_id='7');ok(sql("select count(*) from sec_log")!='' and A.j('pay.test')['ok'] and A.j('fiscal.test')['reg']=='TEST777','працівник ключі не змінить')
 print('оплата: пройдено',N[0],'не пройдено',N[1])

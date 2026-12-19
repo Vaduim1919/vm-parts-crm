@@ -3,7 +3,7 @@
 declare(strict_types=1);
 header('X-Robots-Tag: noindex'); header('Cache-Control: no-store');
 if (PHP_VERSION_ID < 80100) { http_response_code(500); exit('<meta charset="utf-8">Потрібен PHP 8.1 або новіший, зараз ' . PHP_VERSION . '. Перемкніть версію PHP для сайту в панелі хостингу і оновіть сторінку.'); }
-foreach (['core', 'secure', 'migrate', 'orders', 'catalog', 'money', 'net', 'ship', 'novapay', 'fiscal', 'import', 'xls', 'ro', 'update', 'tasks', 'stock', 'reports'] as $f) require_once __DIR__ . "/app/$f.php";
+foreach (['core', 'secure', 'migrate', 'orders', 'catalog', 'money', 'net', 'ship', 'novapay', 'fiscal', 'prices', 'import', 'xls', 'ro', 'update', 'tasks', 'stock', 'reports'] as $f) require_once __DIR__ . "/app/$f.php";
 $e = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES);
 $have = is_file(__DIR__ . '/app/config.php');
 $code = is_file(__DIR__ . '/app/install-code.php') ? (string)require __DIR__ . '/app/install-code.php' : '';

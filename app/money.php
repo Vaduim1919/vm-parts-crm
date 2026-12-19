@@ -204,9 +204,10 @@ final class Backup {
         $g = gzopen("$f.tmp", 'wb6') ?: throw new UserError('Не вдалося записати копію: перевірте права на папку даних');
         gzwrite($g, "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET sql_mode='NO_AUTO_VALUE_ON_ZERO';\n");
         $tables = array_unique(Db::col('SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()'));
-        preg_match_all('/CREATE TABLE (\w+)/', file_get_contents(__DIR__ . '/schema.php'), $own); $own[1] = array_diff($own[1], ['ro_raw', 'once']); // лише таблиці CRM
-        foreach (array_intersect($own[1], $tables) as $t) {
+        preg_match_all('/CREATE TABLE (\w+)/', file_get_contents(__DIR__ . '/schema.php'), $own); $own = array_unique($own[1]); // лише таблиці CRM
+        foreach (array_intersect($own, $tables) as $t) {
             gzwrite($g, "DROP TABLE IF EXISTS `$t`;\n" . Db::one("SHOW CREATE TABLE `$t`")['Create Table'] . ";\n");
+            if (in_array($t, ['ro_raw', 'once', 'prices'], true)) continue; // тимчасове та прайси: лише порожня таблиця, рядки завантажуються знову
             $off = 0; $key = $t === 'settings' ? 'k' : 'id';
             do {
                 $rows = Db::run("SELECT * FROM `$t` ORDER BY `$key` LIMIT 500 OFFSET $off")->fetchAll();

@@ -145,7 +145,8 @@ final class Products {
         $q = s($d['q'] ?? '', 80);
         if (mb_strlen($q) < 2) return [];
         $p = []; $w = self::q($q, $p);
-        return array_map([self::class, 'hide'], Db::all('SELECT p.id,p.sku,p.name,p.brand,p.price,p.cost,p.qty,p.place,p.supplier_id,' . self::RES . " reserved FROM products p WHERE p.active=1 AND $w ORDER BY p.sku_n=? DESC, p.qty>0 DESC, p.id DESC LIMIT 12", [...$p, skuN($q)]));
+        $r = array_map([self::class, 'hide'], Db::all('SELECT p.id,p.sku,p.name,p.brand,p.price,p.cost,p.qty,p.place,p.supplier_id,' . self::RES . " reserved FROM products p WHERE p.active=1 AND $w ORDER BY p.sku_n=? DESC, p.qty>0 DESC, p.id DESC LIMIT 12", [...$p, skuN($q)]));
+        return empty($d['px']) ? $r : array_merge($r, Prices::extra($q, $r));
     }
     static function list(array $f): array {
         $w = [!empty($f['archive']) ? 'p.active=0' : 'p.active=1']; $p = [];

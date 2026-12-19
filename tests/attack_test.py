@@ -20,9 +20,22 @@ for a in ACT:
     if r.status_code!=405: bad.append((a,'get',r.status_code))
 ok(not bad,'CSRF',bad[:5]);ok(S()==b0,'дані не змінились після 1 і 2')
 # 3. працівник без жодного права
-A.j('users.save',login='zero',name='Нуль',role='manager',perms=[],**{'pass':'Veselka-Dub-7719'});Z=C('zero','Veselka-Dub-7719')
+A.j('users.save',login='zero',name='Нуль',role='manager',perms=[],active=1,**{'pass':'Veselka-Dub-7719'});Z=C('zero','Veselka-Dub-7719')
 deny=[a for a in ACT if re.match(r'(users|backup|update|settings\.save|money|reports|logo|sec|import|ro|fiscal\.(close|drop|back)|pay\.(refund|test)|export)',a)]
-op=[(a,Z(a,id=1).status_code) for a in deny];print('відкрите працівнику без прав:',[x for x in op if x[1]==200])
+ok(Z('boot').status_code==200,'працівник увійшов');h0=S()
+deny+=[a for a in ACT if re.match(r'(receipts|counts|prices\.(list|save|url|refresh|drop)|purchase\.receive|ret|stock|staff|pay\.)',a)]
+full=dict(id=1,type='out',amount=5,account_id=1,qty=1,lines=[dict(name='x',qty=1,price=1)],name='x',status_id=1,staff_id=1,month='2026-12',supplier_id=1,items=[],ids=[1])
+op=[]
+for a in sorted(set(deny)):
+    for b in({'id':1},full):
+        r=Z(a,**b)
+        if r.status_code==200: op.append((a,r.text[:90]))
+print('відкрите працівнику без прав:',op)
+wr=[a for a in ACT if re.search(r'delete|unpay|merge|drop|writeoff|bulk|supplier',a)];op2=[]
+for a in wr:
+    r=Z(a,**full)
+    if r.status_code==200: op2.append((a,r.text[:60]))
+print('видалення й подібне без прав:',op2);print('змінилось:',h0!=S())
 t=json.dumps([Z(a,id=1,q='').json() if Z(a,id=1,q='').headers.get('content-type','').startswith('application/json') else 0 for a in('boot','orders.list','orders.get','contacts.list','products.list','settings')],ensure_ascii=False);ok('"cost"' not in t or not re.search(r'"cost": ?[1-9]',t),'закупка видна без права');ok('profit' not in t or not re.search(r'"profit": ?-?[1-9]',t),'прибуток видно без права')
 # 4. SQL-ін'єкції в кожне поле кожної дії читання й запису
 KEYS='id q sort dir page status source manager from to supplier bal category name phone text note order_id contact_id product_id account_id sum amount sku ttn k kind type group by period user city flag orders created_from created_to reason perms date lines items client ids f'.split()

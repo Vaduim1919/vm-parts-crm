@@ -1,7 +1,7 @@
 'use strict';
 const IC = {ship: 'M3 6h11v10H3zM14 9h4l3 3.5V16h-7zM7 19a1.8 1.8 0 100-3.6A1.8 1.8 0 007 19zM17.5 19a1.8 1.8 0 100-3.6 1.8 1.8 0 000 3.6z', orders: 'M4 5h5v14H4zM11 5h5v9h-5zM18 5h3v6h-3z', buy: 'M3 5h2l2.2 10h10.3L20 8H6M9 20h.01M16 20h.01', stock: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9', clients: 'M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM2.5 20a6.5 6.5 0 0113 0M16 4.5a3.5 3.5 0 010 6.5M18 14.5a6.5 6.5 0 013.5 5.5', tasks: 'M4 6l2 2 3-3M4 16l2 2 3-3M12 7h8M12 17h8', leads: 'M4 5h16v11H9l-5 4zM8 9h8M8 12h5', money: 'M3 6h18v12H3zM12 9.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5zM6 9v6M18 9v6', reports: 'M4 20V10M10 20V4M16 20v-8M21 20H3', settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', me: 'M12 11a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0', more: 'M4 7h16M4 12h16M4 17h16'};
 const Ic = ({n}) => html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d=${IC[n]} /></svg>`;
-const NAV = () => [['orders', 'Замовлення', Board], ['list', null, List], ['ship', 'Відправка', ShipPage], ['buy', 'Закупка', Buy], ['stock', 'Склад', Stock], ['receipts', null, can('stock') ? Receipts : Stock], ['counts', null, can('stock') ? CountsPage : Stock], ['clients', 'Клієнти', Clients], ['tasks', 'Справи', TasksPage], ['leads', 'Звернення', LeadsPage], ...(can('money') ? [['money', 'Гроші', MoneyPage]] : []), ...(can('reports') && can('profit') ? [['reports', 'Звіти', ReportsPage]] : [])];
+const NAV = () => [['orders', 'Замовлення', Board], ['list', null, List], ['ship', 'Відправка', ShipPage], ['buy', 'Закупка', Buy], ['stock', 'Склад', Stock], ['receipts', null, can('stock') ? Receipts : Stock], ['counts', null, can('stock') ? CountsPage : Stock], ['prices', null, can('stock') && can('profit') ? PricesPage : Stock], ['clients', 'Клієнти', Clients], ['tasks', 'Справи', TasksPage], ['leads', 'Звернення', LeadsPage], ...(can('money') ? [['money', 'Гроші', MoneyPage]] : []), ...(can('reports') && can('profit') ? [['reports', 'Звіти', ReportsPage]] : [])];
 /** Нагадування власнику про код із телефона: раз на тиждень, доки не ввімкнено. */
 function Nag() {
   const [off, so] = useState(() => { try { return +(localStorage.nag || 0) > Date.now(); } catch { return true; } }), [w, sw] = useState(false);
@@ -26,7 +26,7 @@ function App() {
   if (!ok) return html`<${Login} done=${boot} /><${Toast} />`;
   const nav = NAV(), sub = /^(o\d+|p\d+|c\d+|cs|new)$/.exec(h)?.[0];
   if (!sub) page.current = h === 'settings' && can('settings') ? 'settings' : nav.some(n => n[0] === h) ? h : 'orders';
-  const pg = page.current, V = pg === 'settings' ? Settings : nav.find(n => n[0] === pg)[2], on = k => k === pg || (k === 'orders' && pg === 'list') || (k === 'stock' && ['receipts', 'counts'].includes(pg)), close = () => go(page.current);
+  const pg = page.current, V = pg === 'settings' ? Settings : nav.find(n => n[0] === pg)[2], on = k => k === pg || (k === 'orders' && pg === 'list') || (k === 'stock' && ['receipts', 'counts', 'prices'].includes(pg)), close = () => go(page.current);
   const seed = App.seed; if (h !== 'new') App.seed = null;
   const cnt = {leads: B.due, tasks: B.todo, buy: B.late}, sum = B.due + B.todo;
   const find = v => { sq(v); if (v && !['orders', 'list'].includes(pg)) go('list'); };

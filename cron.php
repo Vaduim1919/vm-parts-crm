@@ -18,5 +18,6 @@ $job('remind', 50, function () { TG::reminders(); Tasks::remind(); });
 if ((int)date('G') >= 3) $job('backup_' . date('j'), 86400 * 2, function () { Set::sealAll(); foreach (['install.php', 'app/install-code.php'] as $f) @unlink(__DIR__ . "/$f"); Backup::make(); Db::run('DELETE FROM sec_log WHERE at<?', [date('Y-m-d H:i:s', time() - 365 * 86400)]); Db::run('DELETE FROM logins WHERE seen_at<?', [date('Y-m-d H:i:s', time() - 31 * 86400)]); if (Set::get('bk_on') === '1') Backup::send(); });
 if (NvPay::on()) $job('nvpay', 240, fn() => NvPay::poll());
 if (Fisc::on()) $job('fiscal', 240, fn() => Fisc::poll());
+$job('prices', 21600, fn() => Prices::auto());
 $job('once', 3600, fn() => Db::run('DELETE FROM once WHERE at<?', [date('Y-m-d H:i:s', time() - 86400)]));
 if ((int)date('G') >= 9 && Set::get('tg_daily', '1') === '1') $job('daily_' . date('j'), 86400 * 2, fn() => TG::daily());
