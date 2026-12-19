@@ -4,7 +4,7 @@ final class Sheet {
     static function read(string $f, string $name, int $max = 0): array {
         $sig = (string)file_get_contents($f, false, null, 0, 4);
         if (str_starts_with($sig, "PK")) return self::xlsx($f, $max);
-        if (str_starts_with($sig, "\xD0\xCF\x11\xE0")) return Xls::read($f, $max);
+        if (str_starts_with($sig, "\xD0\xCF\x11\xE0")) try { return Xls::read($f, $max); } catch (ValueError | TypeError $e) { throw new UserError('Файл пошкоджено. Відкрийте його в Excel і збережіть як .xlsx.'); }
         return self::csv($f, $max);
     }
     private static function csv(string $f, int $max): array {

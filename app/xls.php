@@ -66,7 +66,7 @@ final class Xls {
         $fs = []; for ($i = 0; $i < 109; $i++) if (($x = $u(76 + $i * 4)) < $end) $fs[] = $x;
         for ($x = $u(68), $g = 0; $x < $end && $g < 10000; $g++) { for ($i = 0; $i < $ss / 4 - 1; $i++) if (($y = $u($at($x) + $i * 4)) < $end) $fs[] = $y; $x = $u($at($x) + $ss - 4); }
         $fat = []; foreach ($fs as $x) array_push($fat, ...array_values(unpack('V*', substr($d, $at($x), $ss))));
-        $chain = function (int $s) use ($d, $at, $ss, $fat, $end) { $r = []; for ($g = 0; $s < $end && isset($fat[$s]) && $g < 4000000; $g++) { $r[] = substr($d, $at($s), $ss); $s = $fat[$s]; } return implode('', $r); };
+        $chain = function (int $s) use ($d, $at, $ss, $fat, $end) { $r = []; for ($g = 0; $s < $end && isset($fat[$s]) && $g < count($fat); $g++) { $r[] = substr($d, $at($s), $ss); $s = $fat[$s]; } return implode('', $r); };
         $dir = $chain($u(48)); $root = null; $wb = null;
         for ($i = 0; $i + 128 <= strlen($dir); $i += 128) {
             $nl = unpack('v', $dir, $i + 64)[1]; $nm = $nl > 2 ? mb_convert_encoding(substr($dir, $i, $nl - 2), 'UTF-8', 'UTF-16LE') : ''; $e = [unpack('V', $dir, $i + 116)[1], unpack('V', $dir, $i + 120)[1]];
@@ -76,7 +76,7 @@ final class Xls {
         if (!$wb) throw new UserError('Це не таблиця Excel');
         if ($wb[1] >= $u(56) || !$root) return substr($chain($wb[0]), 0, $wb[1]);
         $mini = $chain($root[0]); $mf = array_values(unpack('V*', $chain($u(60)))); $o = '';
-        for ($s = $wb[0], $g = 0; $s < $end && isset($mf[$s]) && $g < 100000; $g++) { $o .= substr($mini, $s * $ms, $ms); $s = $mf[$s]; }
+        for ($s = $wb[0], $g = 0; $s < $end && isset($mf[$s]) && $g < count($mf); $g++) { $o .= substr($mini, $s * $ms, $ms); $s = $mf[$s]; }
         return substr($o, 0, $wb[1]);
     }
 }

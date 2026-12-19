@@ -8,7 +8,7 @@ Set::put('cron_last', now());
 $job = function (string $k, int $every, callable $f) {
     if (time() - (int)Set::get("job_$k", 0) < $every) return;
     Set::put("job_$k", time());
-    try { $f(); } catch (Throwable $e) { logErr("cron $k: " . ($e instanceof UserError ? $e->getMessage() : $e)); }
+    try { $f(); } catch (Throwable $e) { if ($every > 3600) Set::put("job_$k", time() - $every + 1800); logErr("cron $k: " . ($e instanceof UserError ? $e->getMessage() : $e)); }
 };
 if (Prom::cabs()) $job('prom', 180, function () { if (Db::val("SELECT GET_LOCK('vmcrm_prom',0)")) { Prom::sync(); Db::val("SELECT RELEASE_LOCK('vmcrm_prom')"); } });
 if (Set::get('np_key')) { $job('ttn', 3600, fn() => NP::auto()); $job('track', 1800, fn() => NP::track()); }

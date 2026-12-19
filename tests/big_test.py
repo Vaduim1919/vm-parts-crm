@@ -1,0 +1,15 @@
+# Велика база: 30 000 замовлень, 15 000 клієнтів, 8 000 товарів. Усе має відкриватися швидше за 1,5 с
+exec(open('/home/claude/t/api_test.py').read().split("A=C('admin'")[0])
+import time
+A=C('admin','test-pass-1');q=lambda s:subprocess.run(['mariadb','crm','-Ne',s],check=True,capture_output=True,text=True).stdout
+q("""insert into contacts(name,phone,phone_n,is_client,is_supplier,city,created_at) select concat('Клієнт ',seq),concat('06',lpad(seq,8,'0')),concat('3806',lpad(seq,8,'0')),1,seq%500=0,'Київ',now()-interval seq hour from seq_1_to_15000;
+insert into products(name,sku,sku_n,price,cost,qty,created_at) select concat('Килимок салону модель ',seq),concat('BG-',seq),concat('BG',seq),500,300,5,now() from seq_1_to_8000;
+insert into orders(num,status_id,status_at,client_id,manager_id,source,total,cost,profit,paid,created_at,updated_at,closed_at) select 100000+seq,(select id from statuses where code=elt(1+seq%25,'new','buy','wait','pack','sent','arrived','taken','refused','done','done','done','done','done','done','done','done','done','done','done','done','done','done','done','done','done')),now()-interval seq*10 minute,(select min(id) from contacts)+seq%15000,1,'Prom',500,300,200,if(seq%25>7,500,0),now()-interval seq*10 minute,now(),if(seq%25>6,now()-interval seq*10 minute,null) from seq_1_to_30000;
+insert into order_items(order_id,product_id,sku,name,qty,price,cost) select o.id,(select min(id) from products)+o.id%8000,'BG-1',concat('Килимок ',o.id%8000),1,500,300 from orders o where o.num>100000;
+insert into money(account_id,amount,kind,category,order_id,contact_id,user_id,created_at) select 1,500,'order','Оплата замовлення',id,client_id,1,created_at from orders where num>100000 and paid>0;
+insert into events(order_id,user_id,kind,text,created_at) select id,1,'log','Створено',created_at from orders where num>100000; analyze table orders,contacts,products,money,order_items""")
+F=dict([('from','2026-01-01'),('to','2026-12-31')]);i=int(q('select max(id) from orders'));c=int(q('select client_id from orders where id=%d'%i))
+for a,d in [('boot',{}),('orders.board',{}),('orders.board',dict(q='Клієнт 77')),('orders.list',{}),('orders.list',dict(q='0600000123')),('orders.list',dict(q='Килимок 77')),('orders.get',dict(id=i)),('contacts.list',{}),('contacts.list',dict(sort='debt')),('contacts.list',dict(bal='they')),('contacts.list',dict(supplier=1)),('contacts.get',dict(id=c)),('contacts.ledger',dict(id=c)),('contacts.suggest',dict(q='0600')),('products.list',{}),('products.list',dict(q='модель 79')),('products.suggest',dict(q='килимок 12')),('products.get',dict(id=5)),('money.list',{}),('money.list',dict(q='Клієнт 5')),('debts',{}),('purchase.needs',{}),('ship.list',{}),('reports',F),('reports.flow',F),('reports.stock',{}),('reports.returns',F),('reports.audit',{}),('payroll',{})]:
+    t=time.time();x=A(a,**d);t=time.time()-t;ok(x.status_code==200 and t<1.5,'повільно',(a,d,round(t,2),x.status_code,len(x.content)//1024))
+    if t>.4: print(f'{t:.2f}s',a,d,len(x.content)//1024,'КБ')
+t=time.time();A.j('backup.make');print('копія',round(time.time()-t,1),'с');print('велика база: пройдено',N[0],'не пройдено',N[1])

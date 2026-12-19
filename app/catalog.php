@@ -61,7 +61,7 @@ final class Contacts {
             ? "COALESCE((SELECT SUM(r.total) FROM receipts r WHERE r.supplier_id=c.id),0) total, (SELECT COUNT(*) FROM receipts r WHERE r.supplier_id=c.id) orders, $debt debt"
             : "COALESCE((SELECT SUM(o.total) FROM orders o JOIN statuses s ON s.id=o.status_id WHERE o.client_id=c.id AND s.stage='done'),0) total, (SELECT COUNT(*) FROM orders o WHERE o.client_id=c.id) orders, $debt debt, $road road, $adv adv";
         if (!$sup || Auth::can('profit')) match ($f['bal'] ?? '') { 'we' => $w .= $sup ? " AND $debt>0.009" : " AND $adv>0.009", 'they' => $w .= $sup ? " AND $debt<-0.009" : " AND $debt>0.009", 'road' => $w .= $sup ? '' : " AND $road>0.009", 'zero' => $w .= $sup ? " AND ABS($debt)<=0.009" : '', 'none' => $w .= $sup ? ' AND c.debt0 IS NULL' : '', default => null };
-        $sort = ['name' => 'c.name', 'orders' => 'orders', 'total' => 'total', 'debt' => 'debt', 'road' => 'road'][$f['sort'] ?? ''] ?? 'c.id';
+        $sort = ['name' => 'c.name', 'orders' => 'orders', 'total' => 'total', 'debt' => 'debt', 'road' => 'road'][$f['sort'] ?? ''] ?? 'c.id'; if ($sup && !Auth::can('profit') && in_array($sort, ['debt', 'total'], true)) $sort = 'c.id';
         $dir = ($f['dir'] ?? 'desc') === 'asc' ? 'ASC' : 'DESC';
         $rows = Db::all("SELECT c.*, $sel FROM contacts c WHERE $w ORDER BY $sort $dir, c.id DESC LIMIT $per OFFSET $off", $p);
         if ($sup && !Auth::can('profit')) foreach ($rows as &$r) unset($r['total'], $r['debt']);
@@ -155,7 +155,7 @@ final class Products {
         match ($f['show'] ?? '') { 'in' => $w[] = 'p.qty>0', 'out' => $w[] = 'p.qty<=0', 'low' => $w[] = 'p.min_qty>0 AND p.qty<p.min_qty', 'minus' => $w[] = 'p.qty<0', default => null };
         $w = implode(' AND ', $w);
         $per = !empty($f['all']) ? 200000 : 50; $off = (max(1, (int)($f['page'] ?? 1)) - 1) * $per;
-        $sort = ['name' => 'p.name', 'sku' => 'p.sku', 'qty' => 'p.qty', 'price' => 'p.price', 'cost' => 'p.cost'][$f['sort'] ?? ''] ?? 'p.qty>0 DESC, p.id';
+        $sort = ['name' => 'p.name', 'sku' => 'p.sku', 'qty' => 'p.qty', 'price' => 'p.price', 'cost' => 'p.cost'][$f['sort'] ?? ''] ?? 'p.qty>0 DESC, p.id'; if ($sort === 'p.cost' && !Auth::can('profit')) $sort = 'p.qty>0 DESC, p.id';
         $dir = ($f['dir'] ?? 'desc') === 'asc' ? 'ASC' : 'DESC';
         $sum = Db::one("SELECT COUNT(*) n, COALESCE(SUM(GREATEST(p.qty,0)),0) qty, COALESCE(SUM(GREATEST(p.qty,0)*p.cost),0) cost, COALESCE(SUM(GREATEST(p.qty,0)*p.price),0) total FROM products p WHERE $w", $p);
         if (!Auth::can('profit')) unset($sum['cost']);

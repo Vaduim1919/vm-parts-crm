@@ -202,7 +202,8 @@ final class Backup {
         @set_time_limit(300);
         $f = dataDir('backups') . '/crm-' . date('Y-m-d-His') . '-' . bin2hex(random_bytes(6)) . '.sql.gz';
         $g = gzopen("$f.tmp", 'wb6') ?: throw new UserError('Не вдалося записати копію: перевірте права на папку даних');
-        gzwrite($g, "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET sql_mode='NO_AUTO_VALUE_ON_ZERO';\n");
+        $own = !Db::pdo()->inTransaction(); if ($own) { Db::pdo()->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'); Db::pdo()->exec('START TRANSACTION WITH CONSISTENT SNAPSHOT'); } // уся копія на одну мить, навіть якщо саме зараз працюють
+        $snap = $own; gzwrite($g, "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET sql_mode='NO_AUTO_VALUE_ON_ZERO';\n");
         $tables = array_unique(Db::col('SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()'));
         preg_match_all('/CREATE TABLE (\w+)/', file_get_contents(__DIR__ . '/schema.php'), $own); $own = array_unique($own[1]); // лише таблиці CRM
         foreach (array_intersect($own, $tables) as $t) {
@@ -215,7 +216,7 @@ final class Backup {
                 $off += 500;
             } while (count($rows) === 500);
         }
-        gzwrite($g, "-- кінець копії\n"); gzclose($g); @chmod("$f.tmp", 0600);
+        if ($snap) Db::pdo()->exec('COMMIT'); gzwrite($g, "-- кінець копії\n"); gzclose($g); @chmod("$f.tmp", 0600);
         $z = gzopen("$f.tmp", 'rb'); $end = ''; while ($z && !gzeof($z)) { $b = (string)gzread($z, 1048576); if ($b === '') break; $end = substr($end . $b, -60); } if ($z) gzclose($z); // копія, яку не можна прочитати, гірша за її відсутність
         if (!str_contains($end, '-- кінець копії')) { @unlink("$f.tmp"); throw new UserError('Копія записалася не повністю. Перевірте вільне місце на хостингу.'); }
         rename("$f.tmp", $f);

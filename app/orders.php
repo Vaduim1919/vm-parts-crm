@@ -87,6 +87,7 @@ final class Orders {
         [$w, $p] = self::where($f);
         $sorts = ['num' => 'o.num', 'total' => 'o.total', 'client' => 'c.name', 'status' => 's.sort', 'created_at' => 'o.created_at', 'profit' => 'o.profit'];
         $s = $sorts[$f['sort'] ?? 'num'] ?? 'o.num';
+        if ($s === 'o.profit' && !Auth::can('profit')) $s = 'o.num'; // порядок теж видає приховане
         $d = ($f['dir'] ?? 'desc') === 'asc' ? 'ASC' : 'DESC';
         $per = !empty($f['all']) ? 100000 : 50;
         $off = (max(1, (int)($f['page'] ?? 1)) - 1) * $per;
