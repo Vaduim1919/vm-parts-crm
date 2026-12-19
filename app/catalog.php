@@ -11,6 +11,10 @@ final class Contacts {
         $ph = phoneN($c['phone'] ?? '');
         $id = idOrNull($c['id'] ?? 0);
         if (!$id && strlen($ph) >= 10) $id = idOrNull(Db::val('SELECT id FROM contacts WHERE phone_n=? ORDER BY is_client DESC, id LIMIT 1', [$ph]));
+        if ($id && strlen($ph) >= 10 && ($old = Db::one('SELECT name,phone_n FROM contacts WHERE id=?', [$id])) && $old['phone_n'] !== '' && $old['phone_n'] !== $ph) { // у вікні замовлення вписали іншу людину: стару картку не чіпаємо
+            $x = idOrNull(Db::val('SELECT id FROM contacts WHERE phone_n=? AND id<>? ORDER BY is_client DESC, id LIMIT 1', [$ph, $id]));
+            if ($x) $id = $x; elseif (s($c['name'] ?? '') !== '' && mb_strtolower(s($c['name'], 190)) !== mb_strtolower($old['name'])) $id = null;
+        }
         $r = ['name' => s($c['name'] ?? '', 190) ?: phoneF($c['phone'] ?? ''), 'phone' => phoneF($c['phone'] ?? ''), 'phone_n' => $ph, 'is_client' => 1];
         if (!empty($o['car'])) $r['car'] = s($o['car'], 190);
         if (!empty($o['ship_city'])) { $r['city'] = s($o['ship_city'], 120); $r['address'] = s($o['ship_wh'] ?? ''); }
@@ -251,7 +255,7 @@ final class Purchase {
                 Products::move((int)$pid, $qty, 'receipt', ['receipt_id' => $rid, 'cost' => $price, 'note' => "Прихід №$num"]);
                 $total += $qty * $price;
                 if ($it) {
-                    if ($qty + 0.001 < $it['qty'] - $it['ret']) throw new UserError("Для замовлення потрібно {$it['qty']} шт: {$it['name']}. Якщо прийшла частина, спершу розділіть позицію в замовленні.");
+                    if ($qty + 0.001 < $it['qty'] - $it['ret'] && Products::free((int)$pid, (int)$it['order_id']) + 0.001 < $it['qty'] - $it['ret']) throw new UserError("Для замовлення потрібно {$it['qty']} шт: {$it['name']}. Якщо прийшла частина, спершу розділіть позицію в замовленні.");
                     Db::update('order_items', $it['id'], ['buy' => 'got'] + ($price > 0 ? ['cost' => $price] : []) + ($sup ? ['supplier_id' => $sup] : []));
                     Orders::log((int)$it['order_id'], "Прийшов товар: {$it['name']} (прихід №$num)");
                     $orders[$it['order_id']] = 1;

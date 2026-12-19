@@ -121,6 +121,16 @@ final class NP {
     }
     /** Клієнт забрав посилку: зараховує накладений платіж у вибрану касу. Повертає, у який статус перевести замовлення. */
     private static function received(array $o, array $t, int $code): string {
+        $got = 0.0; $k = 'vmcrm_cod_' . $o['ttn']; Db::val('SELECT GET_LOCK(?,20)', [$k]);
+        try { $to = Db::tx(function () use ($o, $t, $code, &$got) { $got = 0.0; return self::credit($o, $t, $code, $got); }); } finally { Db::val('SELECT RELEASE_LOCK(?)', [$k]); }
+        if ($got > 0) { // чек і сповіщення — після запису грошей, щоб їхній збій оплату не скасував
+            Fisc::auto((int)$o['id'], $got, 'cod');
+            if (Set::get('tg_paid', '1') === '1') TG::send("💰 Посилку забрали, зараховано " . money($got) . "\nЗамовлення №{$o['num']}, {$o['client']}");
+        }
+        return $to;
+    }
+    private static function credit(array $o, array $t, int $code, float &$got): string {
+        $o = array_merge($o, Db::one('SELECT total,paid,pay,ttn FROM orders WHERE id=? FOR UPDATE', [$o['id']]) ?? []); // поки Нова Пошта відповідала, оплату могли вже записати
         $left = round($o['total'] - $o['paid'], 2); if ($left <= 0.01) return 'done';
         $at = null; foreach (['RecipientDateTime', 'ActualDeliveryDate'] as $k) if (($x = strtotime((string)($t[$k] ?? ''))) && $x > 946684800) { $at = $x; break; }
         if ($o['legacy']) { // гроші за посилки, забрані ще до переходу, вже враховані в касах RO App
@@ -136,8 +146,7 @@ final class NP {
         $sum = $has ? min($left, $cod) : $left;
         $acc = (int)Set::get('np_acc', 0); if (!$acc || !Db::val('SELECT 1 FROM accounts WHERE id=? AND active=1', [$acc])) $acc = (int)Db::val("SELECT id FROM accounts WHERE active=1 ORDER BY kind='bank' DESC,sort,id LIMIT 1");
         Orders::pay(['id' => (int)$o['id'], 'amount' => $sum, 'account_id' => $acc, 'note' => "Нова Пошта, ТТН {$o['ttn']}"]);
-        Fisc::auto((int)$o['id'], $sum, 'cod');
-        if (Set::get('tg_paid', '1') === '1') TG::send("💰 Посилку забрали, зараховано " . money($sum) . "\nЗамовлення №{$o['num']}, {$o['client']}");
+        $got = $sum;
         return $sum + 0.01 >= $left ? 'done' : 'taken';
     }
 }

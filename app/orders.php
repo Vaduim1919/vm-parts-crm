@@ -176,7 +176,7 @@ final class Orders {
         $was = [];
         foreach (Db::all('SELECT * FROM order_items WHERE order_id=?', [$id]) as $r) $was[$r['id']] = $r;
         $first = !$was;
-        $legacy = (bool)Db::val('SELECT legacy FROM orders WHERE id=?', [$id]);
+        $head = self::row($id); $legacy = (bool)$head['legacy']; $out = (bool)self::statuses()[$head['status_id']]['stock_out'];
         $seen = [];
         foreach ($items as $k => $i) {
             $pid = idOrNull($i['product_id'] ?? 0);
@@ -189,20 +189,20 @@ final class Orders {
             $r['product_id'] = $pid ?: Products::ensure($r['sku'], $r['name'], $r['price'], array_key_exists('cost', $i) ? n($i['cost']) : 0, $r['supplier_id']);
             if (array_key_exists('cost', $i) && Auth::can('profit')) $r['cost'] = n($i['cost']);
             elseif (!$o) $r['cost'] = (float)Db::val('SELECT cost FROM products WHERE id=?', [$r['product_id']]);
-            if (!$o || (int)$o['product_id'] !== (int)$r['product_id'] || (float)$o['qty'] < $qty && $o['buy'] === 'stock') {
-                $free = Products::free($r['product_id'], $id);
+            if (!$o || (int)$o['product_id'] !== (int)$r['product_id'] || (float)$o['qty'] < $qty && in_array($o['buy'], ['stock', 'got'], true)) {
+                $free = Products::free($r['product_id'], $id) + ($o && $out && (int)$o['product_id'] === (int)$r['product_id'] ? $o['qty'] - $o['ret'] : 0);
                 foreach ($items as $kk => $ii) if ($kk < $k && idOrNull($ii['product_id'] ?? 0) === $r['product_id']) $free -= n($ii['qty'] ?? 1);
-                $r['buy'] = $free >= $qty ? 'stock' : 'need';
+                $r['buy'] = $free >= $qty ? (($o['buy'] ?? '') === 'got' && (int)$o['product_id'] === (int)$r['product_id'] ? 'got' : 'stock') : 'need';
             }
             if ($legacy) $r['buy'] = 'stock'; // перенесені замовлення склад не чіпають
-            elseif (in_array($i['buy'] ?? '', ['stock', 'need', 'ordered'], true) && ($o['buy'] ?? '') !== 'got' && !empty($i['buy_set'])) $r['buy'] = $i['buy'];
+            elseif (in_array($i['buy'] ?? '', ['stock', 'need', 'ordered'], true) && ($r['buy'] ?? $o['buy'] ?? '') !== 'got' && !empty($i['buy_set'])) $r['buy'] = $i['buy'];
             if ($o) { Db::update('order_items', $o['id'], $r); $seen[$o['id']] = 1; }
             else { Db::insert('order_items', $r + ['order_id' => $id]); if (!$first) self::log($id, 'Додано товар: ' . $r['name']); }
         }
         foreach (array_diff_key($was, $seen) as $x) { Db::run('DELETE FROM order_items WHERE id=?', [$x['id']]); self::log($id, 'Прибрано товар: ' . $x['name']); }
     }
     static function recalc(int $id): void {
-        $o = self::row($id);
+        $o = Db::one('SELECT * FROM orders WHERE id=? FOR UPDATE', [$id]) ?? throw new UserError('Замовлення не знайдено'); // одночасні оплати рахуються по черзі
         $t = Db::one('SELECT COALESCE(SUM((qty-ret)*price),0) total, COALESCE(SUM((qty-ret)*cost),0) cost FROM order_items WHERE order_id=?', [$id]);
         $total = max(0, round($t['total'] - $o['discount'], 2));
         $u = ['total' => $total, 'cost' => $t['cost']];
@@ -254,7 +254,7 @@ final class Orders {
     static function next(array $d): array {
         $id = (int)($d['id'] ?? 0);
         return Db::tx(function () use ($d, $id) {
-            $o = self::row($id);
+            $o = Db::one('SELECT * FROM orders WHERE id=? FOR UPDATE', [$id]) ?? throw new UserError('Замовлення не знайдено');
             $go = fn(string $c, string $w = '') => self::setStatus($id, (int)self::byCode($c)['id'], $w);
             $code = self::statuses()[$o['status_id']]['code'];
             if (isset($d['from']) && $d['from'] !== $code) throw new UserError('Статус уже змінився. Оновіть сторінку.');
@@ -292,7 +292,8 @@ final class Orders {
             $acc = Money::account((int)($d['account_id'] ?? 0));
             Db::insert('money', ['account_id' => $acc['id'], 'amount' => $a, 'kind' => 'order', 'category' => $a > 0 ? 'Оплата замовлення' : 'Повернення клієнту', 'order_id' => $id, 'contact_id' => $o['client_id'], 'note' => s($d['note'] ?? ''), 'user_id' => Auth::id(), 'created_at' => now()]);
             self::log($id, ($a > 0 ? 'Оплата ' : 'Повернення коштів ') . money(abs($a)) . ' — ' . $acc['name'], 'pay');
-            self::recalc($id);
+            self::recalc($id); $o = self::row($id);
+            if ($a > 0 && !$o['legacy'] && self::statuses()[$o['status_id']]['code'] === 'taken' && $o['paid'] + 0.01 >= $o['total']) self::setStatus($id, (int)self::byCode('done')['id'], 'оплачено повністю'); // чекали лише на гроші
         });
         return ['id' => $id];
     }
