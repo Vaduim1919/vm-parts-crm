@@ -104,6 +104,9 @@ try {
     out($res);
 } catch (UserError $e) {
     out(['error' => $e->getMessage()], 422);
+} catch (TypeError | ValueError $e) { // зіпсований запит: не збій системи, але слід у журналі лишається
+    logErr(($a ?? '') . ' ' . $e);
+    out(['error' => 'Невірні дані запиту. Подробиці записано в error.log'], 400);
 } catch (Throwable $e) {
     logErr(($a ?? '') . ' ' . $e);
     out(['error' => 'Внутрішня помилка. Подробиці записано в error.log'], 500);

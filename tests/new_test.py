@@ -12,6 +12,6 @@ c=A.j('contacts.save',name='Тимчасовий',phone='0509998877');A.j('tasks
 g=A.j('orders.get',id=12);f=A.j('find',q=str(g['num']));ok(f[0]['t']=='o' and f[0]['name'].startswith('№%s '%g['num']),'find num',f[:2])
 f=A.j('find',q='745336');ok(any(x['t']=='p' for x in f),'find prod');ok(any(x['t']=='c' for x in A.j('find',q='Шевчук')),'find client');ok(A.j('find',q='%')==[] and A('find',q="о'%_").status_code==200,'find esc')
 ok(len(A.j('boot')['msgs'])==6,'def');A.j('settings.save',msgs=[{'t':'A','x':'x'*500},{'t':'','x':'z'}]);m=A.j('boot')['msgs'];ok(len(m)==1 and len(m[0]['x'])==500,'msgs')
-A.j('settings.save',msgs=[]);ok(len(A.j('boot')['msgs'])==6,'reset');A.j('orders.msg',id=1,t='Відправлено');ok('Повідомлення клієнту: Відправлено'==A.j('orders.get',id=1)['events'][0]['text'],'log')
+A.j('settings.save',msgs=[]);ok(len(A.j('boot')['msgs'])==6,'reset');A.j('orders.msg',id=1,t='Х',x='Добрий день!\nТТН 204',c='Viber');e=A.j('orders.get',id=1)['events'][0];ok(e['kind']=='msg' and e['text']=='Повідомлення клієнту, Viber:\nДобрий день!\nТТН 204','текст збережено',e);A.j('orders.msg',id=1,t='Відправлено');ok('Повідомлення клієнту: Відправлено'==A.j('orders.get',id=1)['events'][0]['text'],'log')
 ok(M('settings.save',msgs=[]).status_code==422,'perm')
 print('нове: пройдено',N[0],'не пройдено',N[1])

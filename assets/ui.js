@@ -34,6 +34,9 @@ const fd = (v, time = true) => {
 };
 const days = v => v ? Math.floor((Date.now() - dt(v)) / 864e5) : 0;
 const pl = (n, a, b, c) => n + ' ' + (n % 10 === 1 && n % 100 !== 11 ? a : n % 10 > 1 && n % 10 < 5 && (n % 100 < 10 || n % 100 > 20) ? b : c);
+/** Чат із клієнтом. На телефоні Viber отримує готовий текст, на комп’ютері він приймає лише номер, тому текст ще й копіюється. */
+const chatUrl = (c, ph, x = '') => { const t = encodeURIComponent(x), m = matchMedia('(pointer:coarse)').matches; return c === 'Viber' ? 'viber://chat?number=%2B' + ph + (x && m ? `&text=${t}&draft=${t}` : '') : c === 'Telegram' ? `https://t.me/+${ph}` + (x ? '?text=' + t : '') : `sms:+${ph}` + (x ? '?body=' + t : ''); };
+const Chat = ({p}) => { const ph = tel(p).slice(5); return ph.length > 10 && html`<a class="b s" href=${chatUrl('Viber', ph)}>Viber</a><a class="b s" target="_blank" rel="noopener" href=${chatUrl('Telegram', ph)}>Telegram</a>`; };
 const tel = p => 'tel:+' + String(p || '').replace(/\D/g, '').replace(/^0/, '380');
 const st = id => B.statuses.find(s => +s.id === +id) || {name: '?', color: '#888'};
 const code = c => B.statuses.find(s => s.code === c);

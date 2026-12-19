@@ -59,5 +59,6 @@ final class Msg {
     ];
     static function all(): array { $m = Set::get('msgs'); return is_array($m) && $m ? $m : array_values(array_filter(self::DEF, fn($x) => $x['t'] !== 'Оплата онлайн' || NvPay::on())); }
     static function save(array $a): void { Set::put('msgs', array_values(array_filter(array_map(fn($m) => ['t' => s($m['t'] ?? '', 80), 'x' => s($m['x'] ?? '', 2000)], array_slice($a, 0, 40)), fn($m) => $m['t'] !== '' && $m['x'] !== ''))); }
-    static function sent(int $id, array $d): array { Orders::row($id); Orders::log($id, 'Повідомлення клієнту' . (($t = s($d['t'] ?? '', 80)) !== '' ? ": $t" : '')); return ['id' => $id]; }
+    static function sent(int $id, array $d): array { Orders::row($id); $t = s($d['t'] ?? '', 80); $x = trim(mb_substr((string)($d['x'] ?? ''), 0, 4000)); $c = in_array($d['c'] ?? '', ['Viber', 'Telegram', 'SMS'], true) ? ', ' . $d['c'] : '';
+        Orders::log($id, 'Повідомлення клієнту' . $c . ($x !== '' ? ":\n$x" : ($t !== '' ? ": $t" : '')), $x !== '' ? 'msg' : 'log'); return ['id' => $id]; }
 }
